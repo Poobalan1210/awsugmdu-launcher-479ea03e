@@ -1,0 +1,28 @@
+{
+  "_comment": "Category for each Meetup event to import. Keyed by Meetup event ID. type: circles | skill-sprint | college-champ | virtual | in-person",
+  "_refs": {
+    "circles": { "builder": "group-1781811710167-yjq39as", "wit": "group-1781028911187-kwvi07i" },
+    "sprints": { "agents": "sprint-1787595929570-xp6zwke4n", "kiro": "sprint-1794325045031-bhzy70hq5", "strands": "sprint-1791983332794-hskg7wjr5" },
+    "colleges": { "kit": "college-kit", "tcas": "college-tcas-madurai" }
+  },
+  "events": {
+    "316016047": { "n": 1,  "type": "circles",       "certificationGroupId": "group-1781811710167-yjq39as" },
+    "316031555": { "n": 2,  "type": "college-champ", "collegeId": "college-kit" },
+    "316086760": { "n": 3,  "type": "circles",       "certificationGroupId": "group-1781811710167-yjq39as" },
+    "316171002": { "n": 4,  "type": "college-champ", "collegeId": "college-kit" },
+    "316309382": { "n": 5,  "type": "skill-sprint",  "sprintId": "sprint-1787595929570-xp6zwke4n" },
+    "316439489": { "n": 6,  "type": "circles",       "certificationGroupId": "group-1781811710167-yjq39as" },
+    "316427982": { "n": 7,  "type": "college-champ", "collegeId": "college-tcas-madurai" },
+    "316677974": { "n": 8,  "type": "circles",       "certificationGroupId": "group-1781028911187-kwvi07i" },
+    "316690330": { "n": 9,  "type": "circles",       "certificationGroupId": "group-1781811710167-yjq39as" },
+    "316706904": { "n": 10, "type": "circles",       "certificationGroupId": "group-1781028911187-kwvi07i" },
+    "316721108": { "n": 11, "type": "circles",       "certificationGroupId": "group-1781811710167-yjq39as" },
+    "316733596": { "n": 12, "type": "skill-sprint",  "sprintId": "sprint-1794325045031-bhzy70hq5" },
+    "317022098": { "n": 13, "type": "college-champ", "collegeId": "college-tcas-madurai" },
+    "317021951": { "n": 14, "type": "virtual" },
+    "317006753": { "n": 15, "type": "skill-sprint",  "sprintId": "sprint-1791983332794-hskg7wjr5" },
+    "317068646": { "n": 16, "type": "circles",       "certificationGroupId": "group-1781811710167-yjq39as" },
+    "317086588": { "n": 17, "type": "in-person" },
+    "317266120": { "n": 18, "type": "circles",       "certificationGroupId": "group-1781811710167-yjq39as" }
+  }
+}

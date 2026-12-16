@@ -32,3 +32,6 @@ infrastructure/terraform/*.tfvars
 infrastructure/terraform/.state-snapshots/
 infrastructure/terraform/lambda/*/node_modules/
 infrastructure/terraform/lambda/*/*.zip
+
+# Meetup export downloads (contain member names/IDs)
+meetup-import/

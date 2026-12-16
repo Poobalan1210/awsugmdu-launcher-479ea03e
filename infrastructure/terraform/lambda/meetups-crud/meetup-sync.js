@@ -1,72 +1,74 @@
-// "Sync from Meetup" in the admin console.
+// "Sync from Meetup".
 //
-// Fetches the group's past events from Meetup's public GraphQL endpoint and
-// creates the ones not yet on the platform as DRAFT meetups, with the same
-// title, description, date, duration and poster that
-// scripts/import-meetup-events.mjs would set. Nothing is published and no
-// attendance is marked, so no member is emailed or awarded points: an
-// organiser reviews each draft (type, sprint/circle/college link, speakers)
-// and publishes it as before.
+// Meetup answers HTTP 403 to requests from AWS, and its official API needs a
+// Meetup Pro plan, so this Lambda never calls Meetup. Instead
+// scripts/sync-meetup.mjs reads the group's past events on an organiser's
+// computer (where Meetup allows it) and posts them here. This creates the
+// ones not yet on the platform as DRAFT meetups, with the same title,
+// description, date, duration and poster that scripts/import-meetup-events.mjs
+// would set. Nothing is published and no attendance is marked, so no member is
+// emailed or awarded points: an organiser reviews each draft (type,
+// sprint/circle/college link, speakers) and publishes it as before.
 //
-// Safe to click repeatedly: an event is skipped when any meetup already links
+// Safe to run repeatedly: an event is skipped when any meetup already links
 // to it, and a draft's id is derived from the Meetup event id with a
-// create-only write, so two clicks at once cannot create duplicates.
+// create-only write, so two runs at once cannot create duplicates.
 
 const { ScanCommand, PutCommand } = require('@aws-sdk/lib-dynamodb');
 const { S3Client, PutObjectCommand } = require('@aws-sdk/client-s3');
 
-const GROUP = process.env.MEETUP_GROUP_URLNAME || 'aws-user-group-madurai';
-const GQL = 'https://www.meetup.com/gql2';
 const POSTERS_BUCKET = process.env.MEETUP_POSTERS_BUCKET || '';
 const POSTERS_CDN = process.env.CLOUDFRONT_MEETUP_POSTERS_DOMAIN || '';
 
-// API Gateway gives a request 29 seconds. Each new event costs a Meetup
-// request and a poster copy, so a click creates at most this many drafts and
-// reports how many are left for the next click.
+// API Gateway gives a request 29 seconds and each new event costs a poster
+// copy, so one request creates at most this many drafts and reports how many
+// are left; the script sends the rest in further requests.
 const MAX_PER_RUN = 8;
-const DEFAULT_LOOKBACK_DAYS = 30;
+const MAX_EVENTS_PER_REQUEST = 100;
 
 const s3 = new S3Client({});
 
-async function gql(query, variables) {
-  const res = await fetch(GQL, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', 'user-agent': 'awsugmdu-sync/1.0' },
-    body: JSON.stringify({ query, variables }),
-    signal: AbortSignal.timeout(8000),
-  });
-  if (!res.ok) throw new Error(`Meetup returned HTTP ${res.status}`);
-  const json = await res.json();
-  if (json.errors) throw new Error(`Meetup error: ${json.errors[0]?.message || 'unknown'}`);
-  return json.data;
+class BadRequest extends Error {
+  constructor(message) { super(message); this.statusCode = 400; }
 }
 
-/** Past events on or after `since` (YYYY-MM-DD), newest first. */
-async function listPastEvents(since) {
-  const events = [];
-  let after = null;
-  do {
-    const data = await gql(
-      `query($u:String!,$after:String){ groupByUrlname(urlname:$u){ events(status: PAST, first: 50, sort: DESC, after: $after){
-         pageInfo{ hasNextPage endCursor } edges{ node{ id title dateTime } } } } }`,
-      { u: GROUP, after },
-    );
-    const page = data.groupByUrlname?.events;
-    if (!page) break;
-    events.push(...page.edges.map((e) => e.node));
-    after = page.pageInfo.hasNextPage ? page.pageInfo.endCursor : null;
-    if (events.at(-1)?.dateTime.slice(0, 10) < since) after = null;
-  } while (after);
-  return events.filter((e) => e.dateTime.slice(0, 10) >= since);
+const str = (v, max) => (typeof v === 'string' ? v.slice(0, max) : '');
+
+function isMeetupHost(url, suffixes) {
+  try {
+    const u = new URL(url);
+    return u.protocol === 'https:' && suffixes.some((s) => u.hostname === s || u.hostname.endsWith(`.${s}`));
+  } catch {
+    return false;
+  }
 }
 
-async function getEventDetail(id) {
-  const data = await gql(
-    `query($id:ID!){ event(id:$id){ id title description dateTime duration eventType eventUrl
-       featuredEventPhoto{ highResUrl } venues{ name city } } }`,
-    { id },
-  );
-  return data.event;
+/**
+ * Check one event sent by scripts/sync-meetup.mjs. Only Meetup links are
+ * kept, and the poster is fetched only from Meetup's image hosts.
+ */
+function cleanEvent(e) {
+  const id = String(e?.id ?? '');
+  if (!/^\d{1,20}$/.test(id)) throw new BadRequest('Each event needs a numeric Meetup id.');
+  const title = str(e.title, 300).trim();
+  if (!title) throw new BadRequest(`Event ${id} has no title.`);
+  if (Number.isNaN(Date.parse(e.dateTime))) throw new BadRequest(`Event ${id} has no valid dateTime.`);
+  const eventUrl = str(e.eventUrl, 500);
+  if (!isMeetupHost(eventUrl, ['meetup.com']) || !new RegExp(`/events/${id}(/|$)`).test(eventUrl)) {
+    throw new BadRequest(`Event ${id} needs its meetup.com event link.`);
+  }
+  const posterUrl = str(e.posterUrl, 1000);
+  return {
+    id,
+    title,
+    description: str(e.description, 20000),
+    dateTime: e.dateTime,
+    duration: str(e.duration, 40),
+    eventType: str(e.eventType, 40),
+    eventUrl,
+    posterUrl: isMeetupHost(posterUrl, ['meetupstatic.com', 'meetup.com']) ? posterUrl : undefined,
+    venue: e.venue ? { name: str(e.venue.name, 200), city: str(e.venue.city, 100) } : undefined,
+  };
 }
 
 /** Meetup event id -> true for every meetup already linked on the platform. */
@@ -148,27 +150,35 @@ function isValidDate(s) {
 }
 
 /**
- * POST /meetups/sync-meetup  { since?: "YYYY-MM-DD" }
- * Without `since`, starts from the newest meetup already linked to Meetup,
- * or the last 30 days when none is.
+ * POST /meetups/sync-meetup
+ *   { since: "YYYY-MM-DD", events: [{ id, title, description, dateTime,
+ *     duration, eventType, eventUrl, posterUrl, venue: { name, city } }] }
+ * Sent by scripts/sync-meetup.mjs. `since` is only echoed back.
  */
 async function syncFromMeetup({ docClient, table, body }) {
-  const { ids: linked, latestLinkedDate } = await linkedMeetupIds(docClient, table);
-  const fallback = new Date(Date.now() - DEFAULT_LOOKBACK_DAYS * 86400000).toISOString().slice(0, 10);
-  const since = isValidDate(body?.since) ? body.since : (latestLinkedDate || fallback);
+  if (!Array.isArray(body?.events)) {
+    throw new BadRequest('Meetup blocks requests from our server. Run "npm run sync-meetup" on your computer instead.');
+  }
+  if (body.events.length > MAX_EVENTS_PER_REQUEST) {
+    throw new BadRequest(`Send at most ${MAX_EVENTS_PER_REQUEST} events per request.`);
+  }
+  const past = body.events.map(cleanEvent);
+  const since = isValidDate(body.since) ? body.since : null;
 
-  const past = await listPastEvents(since);
-  const missing = past.filter((e) => !linked.has(e.id)).reverse(); // oldest first
+  const { ids: linked } = await linkedMeetupIds(docClient, table);
+  const missing = past
+    .filter((e) => !linked.has(e.id))
+    .sort((a, b) => Date.parse(a.dateTime) - Date.parse(b.dateTime)); // oldest first
   const batch = missing.slice(0, MAX_PER_RUN);
 
   const created = [];
   const failed = [];
-  for (const { id: meetupId } of batch) {
+  for (const ev of batch) {
+    const meetupId = ev.id;
     try {
-      const ev = await getEventDetail(meetupId);
       const { date, time } = istDateTime(ev.dateTime);
       const physical = ev.eventType === 'PHYSICAL';
-      const venue = ev.venues?.[0];
+      const venue = ev.venue;
       const now = new Date().toISOString();
       const meetup = {
         id: `meetup-mu-${ev.id}`,
@@ -196,7 +206,7 @@ async function syncFromMeetup({ docClient, table, body }) {
         createdAt: now,
         updatedAt: now,
       };
-      const image = await copyPoster(ev.featuredEventPhoto?.highResUrl, ev.id);
+      const image = await copyPoster(ev.posterUrl, ev.id);
       if (image) meetup.image = image;
 
       await docClient.send(new PutCommand({
@@ -222,4 +232,4 @@ async function syncFromMeetup({ docClient, table, body }) {
   };
 }
 
-module.exports = { syncFromMeetup, MAX_PER_RUN };
+module.exports = { syncFromMeetup, MAX_PER_RUN, BadRequest };

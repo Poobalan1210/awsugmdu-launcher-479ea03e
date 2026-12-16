@@ -26,13 +26,14 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { Plus, Calendar, Users, CheckCircle, XCircle, Clock, Rocket, ExternalLink, MessageSquare, Award, Link2, Copy, Mail, Edit, Trash2, Eye, FileText, User, Video, Upload, X, Check, ChevronDown, GraduationCap, Trophy, ListTodo, ClipboardCheck, Target, Shield, UserCog, Medal, ShoppingBag, Loader2, Cloud, Star, Code2, Sparkles, Image as ImageIcon, MoreHorizontal, Swords, RefreshCw } from 'lucide-react';
 import { mockMeetups, Sprint, User as UserType, predefinedTasks, getTaskById, communityRoles, mockUserRoles, CommunityRole, UserRoleAssignment, PointActivity, mockPointActivities, Meetup, MeetupType, Hackathon, mockBadges, Badge as BadgeType, BadgeCriteriaType, criteriaTypeLabels, BadgeCriteria, mockUsers } from '@/data/mockData';
-import { createMeetup, updateMeetup, publishMeetup, getMeetups, CreateMeetupData, UpdateMeetupData, deleteMeetup, endMeetup, inviteSpeaker, getActiveSpeakers, syncFromMeetup } from '@/lib/meetups';
+import { createMeetup, updateMeetup, publishMeetup, getMeetups, CreateMeetupData, UpdateMeetupData, deleteMeetup, endMeetup, inviteSpeaker, getActiveSpeakers } from '@/lib/meetups';
 import { getSpotlightSubmissions, reviewSpotlight, deleteSpotlight } from '@/lib/spotlight';
 import { SpotlightSubmission } from '@/data/mockData';
 import { getSprints } from '@/lib/sprints';
 import { uploadFileToS3 } from '@/lib/s3Upload';
 import { getAllUsers } from '@/lib/userProfile';
 import { callApi } from '@/lib/api';
+import { fetchAuthSession } from 'aws-amplify/auth';
 import { listCircles, Circle } from '@/lib/circles';
 import { College, CollegeTask } from '@/lib/colleges';
 import { Progress } from '@/components/ui/progress';
@@ -2575,39 +2576,75 @@ function MeetupRowActions({
   );
 }
 
+// Meetup refuses requests from our AWS servers and its official API needs
+// Meetup Pro, so the sync runs on an organiser's computer
+// (scripts/sync-meetup.mjs). This dialog explains how and copies the
+// organiser's sign-in token, which the script sends to POST /meetups/sync-meetup.
+function SyncFromMeetupDialog({ onDone }: { onDone: () => void }) {
+  const [open, setOpen] = useState(false);
+  const command = 'npm run sync-meetup';
+
+  const copy = async (text: string, what: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      toast.success(`${what} copied`);
+    } catch {
+      toast.error(`Could not copy the ${what.toLowerCase()}`);
+    }
+  };
+
+  const copyToken = async () => {
+    try {
+      const session = await fetchAuthSession();
+      const token = session.tokens?.idToken?.toString();
+      if (!token) throw new Error('Not signed in');
+      await copy(token, 'Sign-in token');
+    } catch {
+      toast.error('Could not read your sign-in token. Sign in again and retry.');
+    }
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={(o) => { setOpen(o); if (!o) onDone(); }}>
+      <DialogTrigger asChild>
+        <Button variant="outline" className="gap-2">
+          <RefreshCw className="h-4 w-4" />
+          Sync from Meetup
+        </Button>
+      </DialogTrigger>
+      <DialogContent className="max-w-lg">
+        <DialogHeader>
+          <DialogTitle>Sync from Meetup</DialogTitle>
+          <DialogDescription>
+            Meetup blocks our server, so the sync runs on your computer. New Meetup events are added here as drafts;
+            nothing is published and no one is emailed or given points.
+          </DialogDescription>
+        </DialogHeader>
+        <ol className="list-decimal space-y-3 pl-5 text-sm">
+          <li>
+            In a terminal, in the website&apos;s project folder, run:
+            <div className="mt-1 flex items-center gap-2">
+              <code className="flex-1 rounded bg-muted px-2 py-1 font-mono text-xs">{command}</code>
+              <Button size="sm" variant="ghost" onClick={() => copy(command, 'Command')}><Copy className="h-4 w-4" /></Button>
+            </div>
+          </li>
+          <li>
+            When it asks for your sign-in token, paste it. It is valid for about an hour; keep it to yourself.
+            <div className="mt-1">
+              <Button size="sm" variant="outline" className="gap-2" onClick={copyToken}><Copy className="h-4 w-4" />Copy sign-in token</Button>
+            </div>
+          </li>
+          <li>Close this dialog to see the new drafts, then review the type and links and publish each one.</li>
+        </ol>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 function MeetupsManagementTab({ allUsers = [] }: { allUsers?: UserType[] }) {
   const [meetups, setMeetups] = useState<Meetup[]>([]);
   const [loading, setLoading] = useState(true);
   const [filterStatus, setFilterStatus] = useState<'all' | 'draft' | 'upcoming' | 'completed'>('all');
-  const [syncing, setSyncing] = useState(false);
-
-  // New Meetup.com events arrive as drafts to review; nothing is published
-  // and no attendance is marked, so members get no email or points.
-  const handleSyncFromMeetup = async () => {
-    setSyncing(true);
-    try {
-      const result = await syncFromMeetup();
-      const created = result.created.length;
-      if (created > 0) {
-        toast.success(`Added ${created} Meetup event${created === 1 ? '' : 's'} as draft${created === 1 ? '' : 's'}. Review the type and links, then publish.`);
-        setFilterStatus('draft');
-      } else if (result.failed.length === 0) {
-        toast.success(`Already up to date (checked Meetup events since ${result.since}).`);
-      }
-      if (result.remaining > 0) {
-        toast.info(`${result.remaining} more event${result.remaining === 1 ? '' : 's'} to add. Click Sync from Meetup again.`);
-      }
-      if (result.failed.length > 0) {
-        toast.error(`${result.failed.length} event${result.failed.length === 1 ? '' : 's'} could not be added: ${result.failed[0].error}`);
-      }
-      if (created > 0) loadMeetups();
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : 'Sync from Meetup failed');
-    } finally {
-      setSyncing(false);
-    }
-  };
-
   const loadMeetups = async () => {
     try {
       setLoading(true);
@@ -2666,10 +2703,7 @@ function MeetupsManagementTab({ allUsers = [] }: { allUsers?: UserType[] }) {
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <h2 className="text-xl font-semibold">Manage Meetups</h2>
         <div className="flex flex-wrap gap-2">
-          <Button variant="outline" className="gap-2" onClick={handleSyncFromMeetup} disabled={syncing}>
-            {syncing ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}
-            {syncing ? 'Syncing…' : 'Sync from Meetup'}
-          </Button>
+          <SyncFromMeetupDialog onDone={() => { setFilterStatus('draft'); loadMeetups(); }} />
           <CreateMeetupDialog onSuccess={loadMeetups} allUsers={allUsers} />
         </div>
       </div>

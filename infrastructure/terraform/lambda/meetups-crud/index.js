@@ -113,8 +113,9 @@ const handleRequest = async (event) => {
         try {
           return createResponse(200, await syncFromMeetup({ docClient, table: MEETUPS_TABLE, body }));
         } catch (error) {
+          if (error.statusCode === 400) return createResponse(400, { error: error.message });
           console.error('Meetup sync failed:', error);
-          return createResponse(502, { error: `Could not reach Meetup: ${error.message}` });
+          return createResponse(500, { error: `Meetup sync failed: ${error.message}` });
         }
       }
       if (method === 'GET' && !id) {

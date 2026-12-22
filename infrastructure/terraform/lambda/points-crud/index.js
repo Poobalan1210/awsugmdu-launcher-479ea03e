@@ -44,7 +44,7 @@ const handleRequest = async (event) => {
   // Skip authorization for GET requests (read-only operations)
   if (event.httpMethod !== 'GET') {
     // Authorize request
-    const authResult = await authorize(event, USERS_TABLE);
+    const authResult = await authorize(event, USERS_TABLE, callerIsAdmin);
     if (!authResult.authorized) {
       return createUnauthorizedResponse(authResult.error, getCorsHeaders());
     }

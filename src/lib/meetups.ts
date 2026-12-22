@@ -142,7 +142,6 @@ export interface RegisterMeetupResponse {
 export interface MeetupParticipant {
   id: string;
   name: string;
-  email: string;
   avatar?: string;
   designation?: string;
   company?: string;

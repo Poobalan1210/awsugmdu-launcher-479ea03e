@@ -87,7 +87,7 @@ const handleRequest = async (event) => {
       } else if (method === 'PUT' && id && !action) {
         // PUT /sprints/{id} - Update sprint
         return await updateSprint(id, event);
-      } else if (method === 'POST' && id && action === 'sessions') {
+      } else if (method === 'POST' && id && action === 'sessions' && !subAction) {
         // POST /sprints/{id}/sessions - Add session to sprint
         return await addSession(id, event);
       } else if (method === 'PUT' && id && action === 'sessions' && subAction) {
@@ -111,7 +111,7 @@ const handleRequest = async (event) => {
       } else if (method === 'POST' && id && action === 'submissions' && subAction && routeParts[4] === 'review') {
         // POST /sprints/{id}/submissions/{submissionId}/review - Review submission
         return await reviewSubmission(id, subAction, event);
-      } else if (method === 'POST' && id && action === 'forum') {
+      } else if (method === 'POST' && id && action === 'forum' && !subAction) {
         // POST /sprints/{id}/forum - Create forum post
         return await createForumPost(id, event);
       } else if (method === 'POST' && id && action === 'forum' && subAction && routeParts[4] === 'reply') {

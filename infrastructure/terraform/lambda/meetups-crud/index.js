@@ -60,7 +60,7 @@ const handleRequest = async (event) => {
 
   if (event.httpMethod !== 'GET' || _isFeedbackPath) {
     // Authorize request for write operations (and feedback reads)
-    const authResult = await authorize(event, USERS_TABLE);
+    const authResult = await authorize(event, USERS_TABLE, callerIsAdmin);
     if (!authResult.authorized) {
       return createUnauthorizedResponse(authResult.error, getCorsHeaders());
     }
@@ -278,33 +278,16 @@ async function listMeetups(event) {
     return dateB - dateA;
   });
 
-  // Auto-update status for past events
-  const now = new Date();
+  // Complete events that are over, awarding the team's points. If that fails,
+  // the stored status stays 'upcoming' so the next list tries again.
   for (const meetup of meetups) {
-    if (meetup.status !== 'upcoming') continue;
-
-    const eventDate = new Date(meetup.date + 'T' + (meetup.time || '00:00'));
-    const endDate = meetup.endDate ? new Date(meetup.endDate + 'T23:59:59') : null;
-
-    // Mark as completed if: event date has passed, OR endDate has passed
-    const shouldComplete = eventDate < now || (endDate && endDate < now);
-
-    if (shouldComplete) {
-      // Update status to completed
-      await docClient.send(new UpdateCommand({
-        TableName: MEETUPS_TABLE,
-        Key: { id: meetup.id },
-        UpdateExpression: 'SET #status = :status, updatedAt = :updatedAt',
-        ExpressionAttributeNames: {
-          '#status': 'status'
-        },
-        ExpressionAttributeValues: {
-          ':status': 'completed',
-          ':updatedAt': new Date().toISOString()
-        }
-      }));
-      meetup.status = 'completed';
+    if (meetup.status !== 'upcoming' || !meetupHasEnded(meetup)) continue;
+    try {
+      await completeMeetup(meetup.id, { onlyFrom: 'upcoming' });
+    } catch (error) {
+      console.error(`Could not complete meetup ${meetup.id}:`, error);
     }
+    meetup.status = 'completed';
   }
 
   return createResponse(200, { meetups: organiser ? meetups : meetups.map(sanitizeMeetupForPublic) });
@@ -689,13 +672,11 @@ async function publishMeetup(id, event) {
   }
 
   const meetup = existing.Item;
-  const eventDate = new Date(meetup.date + 'T' + (meetup.time || '00:00'));
-  const now = new Date();
 
   let newStatus;
   if (publish) {
     // Publish: change from draft to upcoming (if not past) or completed (if past)
-    if (eventDate < now) {
+    if (meetupHasEnded(meetup)) {
       newStatus = 'completed';
     } else {
       newStatus = 'upcoming';
@@ -1117,7 +1098,8 @@ async function callerIsOrganiser(event) {
     const userId = extractUserId(authHeader);
     if (!userId) return false;
     const roles = await getUserRoles(userId, USERS_TABLE);
-    return Array.isArray(roles) && roles.some(r => ORGANISER_ROLES.includes(r));
+    if (Array.isArray(roles) && roles.some(r => ORGANISER_ROLES.includes(r))) return true;
+    return await callerIsAdmin(event);
   } catch (err) {
     console.error('callerIsOrganiser check failed:', err);
     return false;
@@ -1228,7 +1210,6 @@ async function getMeetupParticipants(id) {
       participants.push({
         id: user.userId,
         name: user.name || 'Unknown User',
-        email: user.email,
         avatar: user.avatar || user.profilePicture,
         designation: user.designation,
         company: user.company
@@ -1602,6 +1583,185 @@ async function markAttendance(id, event) {
   });
 }
 
+/**
+ * Is the event over? Dates are India time, and an event runs to the end of its
+ * last day (endDate for multi-day events, otherwise its date).
+ */
+function meetupHasEnded(meetup, now = new Date()) {
+  const start = String(meetup.date || '').slice(0, 10);
+  const end = String(meetup.endDate || '').slice(0, 10);
+  const lastDay = end > start ? end : start;
+  return new Date(`${lastDay}T23:59:59+05:30`) < now;
+}
+
+/**
+ * Award one team member for one role at a meetup, once. The award is recorded
+ * on the member in the same write as the points, so retries and simultaneous
+ * requests cannot award it again.
+ */
+async function awardTeamMember(userId, meetup, { roleName, points, awardedBy }) {
+  const { Item: user } = await docClient.send(new GetCommand({
+    TableName: USERS_TABLE,
+    Key: { userId }
+  }));
+  if (!user) return;
+
+  // Awards made before teamAwardIds existed only left this activity.
+  const activities = Array.isArray(user.activities) ? user.activities : [];
+  if (activities.some(a => a.type === 'meetup_organized' && a.meetupId === meetup.id && a.role === roleName)) return;
+
+  const now = new Date().toISOString();
+  const awardId = `${meetup.id}#${roleName}`;
+  try {
+    await docClient.send(new UpdateCommand({
+      TableName: USERS_TABLE,
+      Key: { userId },
+      UpdateExpression:
+        'SET points = if_not_exists(points, :zero) + :p, ' +
+        'redeemablePoints = if_not_exists(redeemablePoints, :rb) + :p, ' +
+        'activities = list_append(if_not_exists(activities, :empty), :actList), ' +
+        'pointActivities = list_append(if_not_exists(pointActivities, :empty), :paList), ' +
+        'updatedAt = :now ' +
+        'ADD teamAwardIds :awardSet',
+      ConditionExpression:
+        'attribute_exists(userId) AND (attribute_not_exists(teamAwardIds) OR NOT contains(teamAwardIds, :award))',
+      ExpressionAttributeValues: {
+        ':p': points,
+        ':zero': 0,
+        ':rb': user.redeemablePoints ?? user.points ?? 0,
+        ':empty': [],
+        ':actList': [{
+          type: 'meetup_organized',
+          meetupId: meetup.id,
+          meetupTitle: meetup.title,
+          points,
+          role: roleName,
+          timestamp: now
+        }],
+        ':paList': [{
+          id: `pa-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`,
+          userId,
+          points,
+          reason: `Hosted/Spoke/Volunteered at ${meetup.title} as ${roleName}`,
+          type: 'event',
+          awardedBy,
+          awardedAt: now
+        }],
+        ':now': now,
+        ':awardSet': new Set([awardId]),
+        ':award': awardId
+      }
+    }));
+  } catch (error) {
+    if (error.name !== 'ConditionalCheckFailedException') throw error;
+  }
+}
+
+/**
+ * Mark a meetup completed and award its team and college. Used when an
+ * organiser ends it and when it completes on its own. Team points go first:
+ * they are safe to repeat, so a failure leaves the meetup open to try again.
+ */
+async function completeMeetup(id, { onlyFrom, endDate, awardedBy = 'system' } = {}) {
+  // Read again: the caller's copy may come from an index that lags behind.
+  const { Item: meetup } = await docClient.send(new GetCommand({
+    TableName: MEETUPS_TABLE,
+    Key: { id },
+    ConsistentRead: true
+  }));
+  if (!meetup || meetup.status === 'completed') return;
+  if (onlyFrom && meetup.status !== onlyFrom) return;
+
+  const team = [
+    { people: meetup.hosts, points: meetup.hostPoints, roleName: 'organizer' },
+    // Speakers who declined or never answered their invitation are left out.
+    { people: (meetup.speakers || []).filter(isActiveSpeakerEntry), points: meetup.speakerPoints, roleName: 'speaker' },
+    { people: meetup.volunteers, points: meetup.volunteerPoints, roleName: 'volunteer' }
+  ];
+  for (const { people, points, roleName } of team) {
+    if (!(Number(points) > 0)) continue;
+    for (const person of people || []) {
+      if (person.userId) {
+        await awardTeamMember(person.userId, meetup, { roleName, points: Number(points), awardedBy });
+      }
+    }
+  }
+
+  try {
+    await docClient.send(new UpdateCommand({
+      TableName: MEETUPS_TABLE,
+      Key: { id },
+      UpdateExpression: `SET #status = :completed, updatedAt = :updatedAt${endDate ? ', endDate = :endDate' : ''}`,
+      ConditionExpression: '#status = :current',
+      ExpressionAttributeNames: { '#status': 'status' },
+      ExpressionAttributeValues: {
+        ':completed': 'completed',
+        ':current': meetup.status,
+        ':updatedAt': new Date().toISOString(),
+        ...(endDate ? { ':endDate': endDate } : {})
+      }
+    }));
+  } catch (error) {
+    // Another request completed it first, and awards the college.
+    if (error.name === 'ConditionalCheckFailedException') return;
+    throw error;
+  }
+
+  if (meetup.collegeId) await recordCollegeEvent(meetup);
+}
+
+/** Update the college's hosted event and points when its meetup completes. */
+async function recordCollegeEvent(meetup) {
+  try {
+    const COLLEGES_TABLE = process.env.COLLEGES_TABLE_NAME || 'awsug-colleges';
+
+    const college = await docClient.send(new GetCommand({
+      TableName: COLLEGES_TABLE,
+      Key: { id: meetup.collegeId }
+    }));
+
+    if (college.Item) {
+      let updateExpression = 'SET hostedEvents = :events, updatedAt = :updatedAt';
+      const expressionAttributeValues = {
+        ':updatedAt': new Date().toISOString()
+      };
+
+      const hostedEvents = college.Item.hostedEvents || [];
+      expressionAttributeValues[':events'] = hostedEvents;
+      const eventIndex = hostedEvents.findIndex(e => e.id === meetup.id);
+
+      // Award points if configured
+      const pointsToAward = meetup.sessionPoints || 0;
+
+      if (eventIndex !== -1) {
+        // Update the existing event's status, attendees, and points awarded
+        hostedEvents[eventIndex].status = 'completed';
+        hostedEvents[eventIndex].attendees = (meetup.attendedUsers || []).length;
+        hostedEvents[eventIndex].pointsAwarded = pointsToAward;
+      }
+
+      // Add to totalPoints if there are points to award
+      if (pointsToAward > 0) {
+        const currentTotal = college.Item.totalPoints || 0;
+        updateExpression += ', totalPoints = :totalPoints';
+        expressionAttributeValues[':totalPoints'] = currentTotal + pointsToAward;
+      }
+
+      if (eventIndex !== -1 || pointsToAward > 0) {
+        await docClient.send(new UpdateCommand({
+          TableName: COLLEGES_TABLE,
+          Key: { id: meetup.collegeId },
+          UpdateExpression: updateExpression,
+          ExpressionAttributeValues: expressionAttributeValues
+        }));
+      }
+    }
+  } catch (error) {
+    console.error('Error updating college hostedEvents and points on meetup end:', error);
+    // Don't fail the end operation if college update fails
+  }
+}
+
 // End a meetup event
 async function endMeetup(id, event) {
   const body = typeof event.body === 'string' ? JSON.parse(event.body) : event.body;
@@ -1623,155 +1783,22 @@ async function endMeetup(id, event) {
   // If endNow is true or no endDate provided, end immediately
   // Otherwise check if the scheduled end date is in the past
   const shouldCompleteNow = endNow || !endDate || new Date(endDate) <= now;
-  const newStatus = shouldCompleteNow ? 'completed' : meetup.status;
-  const isTransitioningToCompleted = shouldCompleteNow && meetup.status !== 'completed';
 
-  const updateExpression = 'SET #status = :status, endDate = :endDate, updatedAt = :updatedAt';
-
-  await docClient.send(new UpdateCommand({
-    TableName: MEETUPS_TABLE,
-    Key: { id },
-    UpdateExpression: updateExpression,
-    ExpressionAttributeNames: {
-      '#status': 'status'
-    },
-    ExpressionAttributeValues: {
-      ':status': newStatus,
-      ':endDate': endDate || now.toISOString().split('T')[0],
-      ':updatedAt': now.toISOString()
-    }
-  }));
-
-  // Assign points to hosts, speakers, and volunteers if transitioning to completed
-  if (isTransitioningToCompleted) {
-    try {
-      const USERS_TABLE = process.env.USERS_TABLE_NAME || 'awsug-users';
-      
-      const rolesToAward = [
-        { users: meetup.hosts || [], requiredPoints: meetup.hostPoints || 0, roleName: 'organizer' },
-        { users: meetup.speakers || [], requiredPoints: meetup.speakerPoints || 0, roleName: 'speaker' },
-        { users: meetup.volunteers || [], requiredPoints: meetup.volunteerPoints || 0, roleName: 'volunteer' }
-      ];
-
-      for (const roleDef of rolesToAward) {
-        if (roleDef.requiredPoints > 0 && roleDef.users.length > 0) {
-          for (const person of roleDef.users) {
-            if (!person.userId) continue;
-
-            try {
-              // Fetch user
-              const userResult = await docClient.send(new GetCommand({
-                TableName: USERS_TABLE,
-                Key: { userId: person.userId }
-              }));
-
-              if (userResult.Item) {
-                const user = userResult.Item;
-                const currentPoints = user.points || 0;
-                const currentRedeemable = user.redeemablePoints ?? currentPoints;
-                const newPoints = currentPoints + roleDef.requiredPoints;
-                const newRedeemable = currentRedeemable + roleDef.requiredPoints;
-
-                const pointActivity = {
-                  id: `pa-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`,
-                  userId: person.userId,
-                  points: roleDef.requiredPoints,
-                  reason: `Hosted/Spoke/Volunteered at ${meetup.title} as ${roleDef.roleName}`,
-                  type: 'event',
-                  awardedBy: event.userContext?.userId || 'system',
-                  awardedAt: now.toISOString()
-                };
-
-                const pointActivities = user.pointActivities || [];
-                pointActivities.push(pointActivity);
-
-                const activity = {
-                  type: 'meetup_organized',
-                  meetupId: id,
-                  meetupTitle: meetup.title,
-                  points: roleDef.requiredPoints,
-                  role: roleDef.roleName,
-                  timestamp: now.toISOString()
-                };
-
-                const userActivities = user.activities || [];
-                userActivities.push(activity);
-
-                await docClient.send(new UpdateCommand({
-                  TableName: USERS_TABLE,
-                  Key: { userId: person.userId },
-                  UpdateExpression: 'SET points = :points, redeemablePoints = :redeemablePoints, activities = :activities, pointActivities = :pointActivities, updatedAt = :updatedAt',
-                  ExpressionAttributeValues: {
-                    ':points': newPoints,
-                    ':redeemablePoints': newRedeemable,
-                    ':activities': userActivities,
-                    ':pointActivities': pointActivities,
-                    ':updatedAt': now.toISOString()
-                  }
-                }));
-              }
-            } catch (error) {
-              console.error(`Error awarding points to ${roleDef.roleName} ${person.userId}:`, error);
-            }
-          }
-        }
+  if (shouldCompleteNow && meetup.status !== 'completed') {
+    await completeMeetup(id, {
+      endDate: endDate || now.toISOString().split('T')[0],
+      awardedBy: event.userContext?.userId || 'system'
+    });
+  } else {
+    await docClient.send(new UpdateCommand({
+      TableName: MEETUPS_TABLE,
+      Key: { id },
+      UpdateExpression: 'SET endDate = :endDate, updatedAt = :updatedAt',
+      ExpressionAttributeValues: {
+        ':endDate': endDate || now.toISOString().split('T')[0],
+        ':updatedAt': now.toISOString()
       }
-    } catch (globalError) {
-      console.error('Failed to process team points assignment', globalError);
-    }
-  }
-
-  // If this is a college-champ meetup and it's being completed, update the college's hostedEvents
-  if (isTransitioningToCompleted && meetup.collegeId) {
-    try {
-      const COLLEGES_TABLE = process.env.COLLEGES_TABLE_NAME || 'awsug-colleges';
-
-      const college = await docClient.send(new GetCommand({
-        TableName: COLLEGES_TABLE,
-        Key: { id: meetup.collegeId }
-      }));
-
-      if (college.Item) {
-        let updateExpression = 'SET hostedEvents = :events, updatedAt = :updatedAt';
-        const expressionAttributeValues = {
-          ':updatedAt': now.toISOString()
-        };
-
-        const hostedEvents = college.Item.hostedEvents || [];
-        const eventIndex = hostedEvents.findIndex(e => e.id === id);
-
-        // Award points if configured
-        const pointsToAward = meetup.sessionPoints || 0;
-
-        if (eventIndex !== -1) {
-          // Update the existing event's status, attendees, and points awarded
-          hostedEvents[eventIndex].status = 'completed';
-          hostedEvents[eventIndex].attendees = (meetup.attendedUsers || []).length;
-          hostedEvents[eventIndex].pointsAwarded = pointsToAward;
-
-          expressionAttributeValues[':events'] = hostedEvents;
-        }
-
-        // Add to totalPoints if there are points to award
-        if (pointsToAward > 0) {
-          const currentTotal = college.Item.totalPoints || 0;
-          updateExpression += ', totalPoints = :totalPoints';
-          expressionAttributeValues[':totalPoints'] = currentTotal + pointsToAward;
-        }
-
-        if (eventIndex !== -1 || pointsToAward > 0) {
-          await docClient.send(new UpdateCommand({
-            TableName: COLLEGES_TABLE,
-            Key: { id: meetup.collegeId },
-            UpdateExpression: updateExpression,
-            ExpressionAttributeValues: expressionAttributeValues
-          }));
-        }
-      }
-    } catch (error) {
-      console.error('Error updating college hostedEvents and points on meetup end:', error);
-      // Don't fail the end operation if college update fails
-    }
+    }));
   }
 
   // Fetch updated meetup

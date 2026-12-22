@@ -285,7 +285,7 @@ const handleRequest = async (event) => {
                 UpdateExpression: 'set points = :points, redeemablePoints = :redeemablePoints, pointActivities = :pointActivities, activities = :activities, updatedAt = :updatedAt',
                 ExpressionAttributeValues: {
                   ':points': currentPoints + pointsToAward,
-                  ':redeemablePoints': (user.redeemablePoints || currentPoints) + pointsToAward,
+                  ':redeemablePoints': (user.redeemablePoints ?? currentPoints) + pointsToAward,
                   ':pointActivities': pointActivities,
                   ':activities': activities,
                   ':updatedAt': new Date().toISOString()

@@ -117,9 +117,13 @@ function getRequiredPermission(method, path, pathParameters) {
 
 /**
  * Main authorization function
+ *
+ * Pass verify-auth's callerIsAdmin as isAdmin, so an organiser (by role, legacy
+ * `role` field or ADMIN_EMAILS) gets the admin permissions. The role table
+ * alone does not know any of those.
  * Returns { authorized: boolean, userId: string|null, roles: array, error: string|null }
  */
-async function authorize(event, usersTableName) {
+async function authorize(event, usersTableName, isAdmin) {
   try {
     // Extract user ID from Authorization header
     const authHeader = event.headers?.Authorization || event.headers?.authorization;
@@ -140,6 +144,10 @@ async function authorize(event, usersTableName) {
     if (userRoles.length === 0) {
       // Default to 'member' role if no roles assigned
       userRoles = ['member'];
+    }
+    
+    if (isAdmin && !userRoles.includes('admin') && (await isAdmin(event))) {
+      userRoles = [...userRoles, 'admin'];
     }
     
     // Get required permission for this route

@@ -44,7 +44,7 @@ const handleRequest = async (event) => {
   // Skip authorization for GET requests (read-only operations)
   if (event.httpMethod !== 'GET') {
     // Authorize request
-    const authResult = await authorize(event, USERS_TABLE);
+    const authResult = await authorize(event, USERS_TABLE, callerIsAdmin);
     if (!authResult.authorized) {
       return createUnauthorizedResponse(authResult.error, getCorsHeaders());
     }
@@ -154,7 +154,7 @@ async function assignRole(event) {
   }
   
   // Validate role
-  const validRoles = ['member', 'volunteer', 'organiser', 'champ', 'cloud_club_captain', 'speaker', 'admin'];
+  const validRoles = ['member', 'volunteer', 'organiser', 'champ', 'cloud_club_captain', 'speaker', 'mentor', 'judge', 'admin'];
   if (!validRoles.includes(role)) {
     return createResponse(400, { error: 'Invalid role' });
   }

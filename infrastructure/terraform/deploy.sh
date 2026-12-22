@@ -213,6 +213,18 @@ if [ -f "lambda/shared/verify-auth.js" ]; then
   echo ""
 fi
 
+# Role checks (lambda/shared/auth.js) for every Lambda that requires them.
+if [ -f "lambda/shared/auth.js" ]; then
+  for index in lambda/*/index.js; do
+    func=$(basename "$(dirname "$index")")
+    if grep -q "require('./shared/auth')" "$index"; then
+      cp "lambda/shared/auth.js" "lambda/$func/shared/auth.js"
+      ok "Synced shared/auth.js → $func"
+    fi
+  done
+  echo ""
+fi
+
 # Derive the agent-type whitelist from the circle-digest agent modules (the
 # single source of truth) and bake it into circles-crud so the API validation
 # stays in sync automatically when agents are added/removed.

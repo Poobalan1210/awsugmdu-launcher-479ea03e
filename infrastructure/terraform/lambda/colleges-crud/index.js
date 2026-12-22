@@ -31,7 +31,7 @@ const handleRequest = async (event) => {
   // This allows public access to view colleges, tasks, and submissions
   if (event.httpMethod !== 'GET') {
     // Authorize request for write operations
-    const authResult = await authorize(event, USERS_TABLE);
+    const authResult = await authorize(event, USERS_TABLE, callerIsAdmin);
     if (!authResult.authorized) {
       return createUnauthorizedResponse(authResult.error, corsHeaders);
     }

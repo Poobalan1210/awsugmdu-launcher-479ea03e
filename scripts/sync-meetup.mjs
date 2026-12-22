@@ -1,104 +1,49 @@
 #!/usr/bin/env node
 /**
- * Sync from Meetup: add the group's new past Meetup events to the platform as
- * DRAFT meetups, for an organiser to review and publish.
+ * Sync from Meetup, run from an organiser's computer.
  *
- * Meetup refuses requests from our AWS servers (HTTP 403) and its official API
- * needs Meetup Pro, so this runs on an organiser's computer: it reads the
- * events from Meetup here and sends them to POST /meetups/sync-meetup, which
- * creates the drafts (lambda/meetups-crud/meetup-sync.js). Nothing is
- * published and no attendance is marked, so no member is emailed or given
- * points. Safe to run again: events already on the platform are skipped.
+ * The server normally does this itself, every night and from the admin
+ * console's "Sync from Meetup" button: it reads the group's public Meetup
+ * calendar feed and adds new events as DRAFT meetups. This script is the
+ * fallback for when Meetup refuses the feed to our AWS server. It reads the
+ * same feed here, with the same parser (lambda/meetups-crud/meetup-feed.js),
+ * and sends the events to POST /meetups/sync-meetup, which creates the drafts.
+ * Nothing is published and no attendance is marked, so no member is emailed or
+ * given points. Safe to run again: events already on the platform are skipped.
  *
  * Usage:
- *   npm run sync-meetup                        # events since the newest one on the site
- *   npm run sync-meetup -- --since 2026-10-01  # or from a date
- *   npm run sync-meetup -- --dry-run           # only list what would be added
+ *   npm run sync-meetup               # add new events as drafts
+ *   npm run sync-meetup -- --dry-run  # only list what would be added
  *
  * Needs your sign-in token: in the admin console, Meetups tab, click
- * "Sync from Meetup" and then "Copy sign-in token", and paste it when asked
- * (or set ADMIN_ID_TOKEN). It is valid for about an hour.
+ * "Sync from Meetup", open "If Meetup refuses our server" and click
+ * "Copy sign-in token", then paste it when asked (or set ADMIN_ID_TOKEN).
+ * It is valid for about an hour.
  */
 import readline from 'node:readline';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const require = createRequire(import.meta.url);
+const { fetchFeedEvents, feedUrl } = require(path.join(here, '../infrastructure/terraform/lambda/meetups-crud/meetup-feed.js'));
 
 const GROUP = process.env.MEETUP_GROUP_URLNAME || 'aws-user-group-madurai';
-const GQL = 'https://www.meetup.com/gql2';
 const API = process.env.VITE_API_ENDPOINT || 'https://2q4zt5zl9e.execute-api.us-east-1.amazonaws.com/dev';
-const DEFAULT_LOOKBACK_DAYS = 30;
+const DRY_RUN = process.argv.slice(2).includes('--dry-run');
 
-const argv = process.argv.slice(2);
-const DRY_RUN = argv.includes('--dry-run');
-const sinceIdx = argv.indexOf('--since');
-const SINCE_ARG = sinceIdx >= 0 ? argv[sinceIdx + 1] : null;
-if (SINCE_ARG && !/^\d{4}-\d{2}-\d{2}$/.test(SINCE_ARG)) {
-  console.error('--since needs a date like 2026-10-01');
-  process.exit(1);
-}
-
-async function gql(query, variables) {
-  const res = await fetch(GQL, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', 'user-agent': 'awsugmdu-sync/1.0' },
-    body: JSON.stringify({ query, variables }),
-  });
-  if (!res.ok) throw new Error(`Meetup returned HTTP ${res.status}`);
-  const json = await res.json();
-  if (json.errors?.length) throw new Error(`Meetup error: ${json.errors[0]?.message || 'unknown'}`);
-  return json.data;
-}
-
-/** Past events on or after `since`, newest first. */
-async function listPastEvents(since) {
-  const events = [];
-  let after = null;
-  do {
-    const data = await gql(
-      `query($u:String!,$after:String){ groupByUrlname(urlname:$u){ events(status: PAST, first: 50, sort: DESC, after: $after){
-         pageInfo{ hasNextPage endCursor } edges{ node{ id title dateTime } } } } }`,
-      { u: GROUP, after },
-    );
-    const page = data.groupByUrlname?.events;
-    if (!page) throw new Error(`Meetup has no group "${GROUP}"`);
-    events.push(...page.edges.map((e) => e.node));
-    after = page.pageInfo.hasNextPage ? page.pageInfo.endCursor : null;
-    if (events.at(-1)?.dateTime.slice(0, 10) < since) after = null;
-  } while (after);
-  return events.filter((e) => e.dateTime.slice(0, 10) >= since);
-}
-
-async function getEventDetail(id) {
-  const data = await gql(
-    `query($id:ID!){ event(id:$id){ id title description dateTime duration eventType eventUrl
-       featuredEventPhoto{ highResUrl } venues{ name city } } }`,
-    { id },
-  );
-  const ev = data.event;
-  if (!ev) throw new Error(`Meetup has no event ${id}`);
-  return {
-    id: ev.id,
-    title: ev.title,
-    description: ev.description,
-    dateTime: ev.dateTime,
-    duration: ev.duration,
-    eventType: ev.eventType,
-    eventUrl: ev.eventUrl,
-    posterUrl: ev.featuredEventPhoto?.highResUrl,
-    venue: ev.venues?.[0] ? { name: ev.venues[0].name, city: ev.venues[0].city } : undefined,
-  };
-}
-
-/** Meetup event ids already on the site, and the newest such meetup's date. */
-async function platformMeetups() {
+/** Meetup event ids already linked from a meetup on the site. */
+async function platformMeetupIds() {
   const res = await fetch(`${API}/meetups`);
   if (!res.ok) throw new Error(`GET /meetups -> HTTP ${res.status}`);
   const json = await res.json();
   const ids = new Set();
-  const dates = [];
   for (const m of json.meetups || []) {
-    const id = String(m.meetupUrl || '').match(/events\/(\d+)/)?.[1];
-    if (id) { ids.add(id); if (m.date) dates.push(m.date); }
+    const id = String(m.meetupUrl || '').match(/events\/([A-Za-z0-9]+)/)?.[1];
+    if (id) ids.add(id);
   }
-  return { ids, newest: dates.sort().at(-1) || null };
+  return ids;
 }
 
 function askHidden(question) {
@@ -110,11 +55,11 @@ function askHidden(question) {
   });
 }
 
-async function postSync(token, since, events) {
+async function postSync(token, events) {
   const res = await fetch(`${API}/meetups/sync-meetup`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
-    body: JSON.stringify({ since, events }),
+    body: JSON.stringify({ events }),
   });
   const json = await res.json().catch(() => ({}));
   if (res.status === 401 || res.status === 403) {
@@ -125,22 +70,14 @@ async function postSync(token, since, events) {
 }
 
 async function main() {
-  const site = await platformMeetups();
-  const since = SINCE_ARG
-    || site.newest
-    || new Date(Date.now() - DEFAULT_LOOKBACK_DAYS * 86400000).toISOString().slice(0, 10);
-
-  console.log(`Reading past events of ${GROUP} on Meetup since ${since} ...`);
-  const past = await listPastEvents(since);
-  const missing = past.filter((e) => !site.ids.has(e.id));
-  console.log(`${past.length} event(s) on Meetup, ${past.length - missing.length} already on the site.`);
+  console.log(`Reading ${feedUrl(GROUP)} ...`);
+  const [feed, onSite] = await Promise.all([fetchFeedEvents(GROUP), platformMeetupIds()]);
+  // Published meetups only: the site's public list leaves drafts out, and the
+  // server skips events it already has as drafts.
+  const missing = feed.filter((e) => !onSite.has(e.id));
+  console.log(`${feed.length} upcoming event(s) on Meetup, ${feed.length - missing.length} already published on the site.`);
   if (!missing.length) { console.log('Already up to date.'); return; }
-
-  const events = [];
-  for (const e of missing) {
-    console.log(`  + ${e.dateTime.slice(0, 10)}  ${e.title}`);
-    events.push(await getEventDetail(e.id));
-  }
+  for (const e of missing) console.log(`  + ${e.dateTime.slice(0, 10)}  ${e.title}`);
   if (DRY_RUN) { console.log('\nDry run: nothing was sent.'); return; }
 
   const token = process.env.ADMIN_ID_TOKEN || await askHidden('\nPaste your sign-in token (from the admin console): ');
@@ -148,11 +85,13 @@ async function main() {
 
   // The server adds a few drafts per request and says how many are left.
   let created = 0;
+  let already = 0;
   const failed = [];
-  let pending = events;
+  let pending = missing;
   while (pending.length) {
-    const r = await postSync(token, since, pending);
+    const r = await postSync(token, pending);
     created += r.created.length;
+    already = r.alreadyOnPlatform;
     for (const c of r.created) console.log(`  ✓ draft added: ${c.date}  ${c.title}`);
     failed.push(...r.failed);
     if (!r.remaining) break;
@@ -163,7 +102,8 @@ async function main() {
     pending = next;
   }
   for (const f of failed) console.log(`  ✗ Meetup event ${f.meetupId}: ${f.error}`);
-  console.log(`\nAdded ${created} draft(s). Review them in the admin console (Meetups → Draft), set the type and links, then publish.`);
+  if (!created && !failed.length && already) console.log('Those events are already on the site as drafts.');
+  console.log(`\nAdded ${created} draft(s). Review them in the admin console (Meetups → Draft): set the type, links and poster, then publish.`);
   if (failed.length) process.exitCode = 1;
 }
 

@@ -26,7 +26,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { Plus, Calendar, Users, CheckCircle, XCircle, Clock, Rocket, ExternalLink, MessageSquare, Award, Link2, Copy, Mail, Edit, Trash2, Eye, FileText, User, Video, Upload, X, Check, ChevronDown, GraduationCap, Trophy, ListTodo, ClipboardCheck, Target, Shield, UserCog, Medal, ShoppingBag, Loader2, Cloud, Star, Code2, Sparkles, Image as ImageIcon, MoreHorizontal, Swords, RefreshCw } from 'lucide-react';
 import { mockMeetups, Sprint, User as UserType, predefinedTasks, getTaskById, communityRoles, mockUserRoles, CommunityRole, UserRoleAssignment, PointActivity, mockPointActivities, Meetup, MeetupType, Hackathon, mockBadges, Badge as BadgeType, BadgeCriteriaType, criteriaTypeLabels, BadgeCriteria, mockUsers } from '@/data/mockData';
-import { createMeetup, updateMeetup, publishMeetup, getMeetups, CreateMeetupData, UpdateMeetupData, deleteMeetup, endMeetup, inviteSpeaker, getActiveSpeakers } from '@/lib/meetups';
+import { createMeetup, updateMeetup, publishMeetup, getMeetups, CreateMeetupData, UpdateMeetupData, deleteMeetup, endMeetup, inviteSpeaker, getActiveSpeakers, syncFromMeetup } from '@/lib/meetups';
 import { getSpotlightSubmissions, reviewSpotlight, deleteSpotlight } from '@/lib/spotlight';
 import { SpotlightSubmission } from '@/data/mockData';
 import { getSprints } from '@/lib/sprints';
@@ -2576,12 +2576,16 @@ function MeetupRowActions({
   );
 }
 
-// Meetup refuses requests from our AWS servers and its official API needs
-// Meetup Pro, so the sync runs on an organiser's computer
-// (scripts/sync-meetup.mjs). This dialog explains how and copies the
-// organiser's sign-in token, which the script sends to POST /meetups/sync-meetup.
+// New events on the group's public Meetup calendar feed become drafts to
+// review: nothing is published and no attendance is marked, so members get
+// no email or points. The server also does this once a day on its own. If
+// Meetup ever refuses the feed to our server, an organiser can run
+// scripts/sync-meetup.mjs instead, which needs their sign-in token.
 function SyncFromMeetupDialog({ onDone }: { onDone: () => void }) {
   const [open, setOpen] = useState(false);
+  const [syncing, setSyncing] = useState(false);
+  const [changed, setChanged] = useState(false);
+  const [showFallback, setShowFallback] = useState(false);
   const command = 'npm run sync-meetup';
 
   const copy = async (text: string, what: string) => {
@@ -2604,8 +2608,35 @@ function SyncFromMeetupDialog({ onDone }: { onDone: () => void }) {
     }
   };
 
+  const syncNow = async () => {
+    setSyncing(true);
+    try {
+      const result = await syncFromMeetup();
+      const created = result.created.length;
+      if (created > 0) {
+        setChanged(true);
+        toast.success(`Added ${created} Meetup event${created === 1 ? '' : 's'} as draft${created === 1 ? '' : 's'}. Review the type, links and poster, then publish.`);
+      } else if (result.failed.length === 0) {
+        toast.success(result.checked === 0
+          ? 'Already up to date: no upcoming events on Meetup.'
+          : `Already up to date (${result.checked} upcoming Meetup event${result.checked === 1 ? '' : 's'} checked).`);
+      }
+      if (result.remaining > 0) {
+        toast.info(`${result.remaining} more event${result.remaining === 1 ? '' : 's'} to add. Click Sync now again.`);
+      }
+      if (result.failed.length > 0) {
+        toast.error(`${result.failed.length} event${result.failed.length === 1 ? '' : 's'} could not be added: ${result.failed[0].error}`);
+      }
+    } catch (error) {
+      setShowFallback(true);
+      toast.error(error instanceof Error ? error.message : 'Sync from Meetup failed');
+    } finally {
+      setSyncing(false);
+    }
+  };
+
   return (
-    <Dialog open={open} onOpenChange={(o) => { setOpen(o); if (!o) onDone(); }}>
+    <Dialog open={open} onOpenChange={(o) => { setOpen(o); if (!o && (changed || showFallback)) { setChanged(false); onDone(); } }}>
       <DialogTrigger asChild>
         <Button variant="outline" className="gap-2">
           <RefreshCw className="h-4 w-4" />
@@ -2616,26 +2647,40 @@ function SyncFromMeetupDialog({ onDone }: { onDone: () => void }) {
         <DialogHeader>
           <DialogTitle>Sync from Meetup</DialogTitle>
           <DialogDescription>
-            Meetup blocks our server, so the sync runs on your computer. New Meetup events are added here as drafts;
-            nothing is published and no one is emailed or given points.
+            Adds upcoming events from the group&apos;s Meetup calendar as drafts. Nothing is published and no one is
+            emailed or given points. This also runs on its own every night.
           </DialogDescription>
         </DialogHeader>
-        <ol className="list-decimal space-y-3 pl-5 text-sm">
-          <li>
-            In a terminal, in the website&apos;s project folder, run:
-            <div className="mt-1 flex items-center gap-2">
-              <code className="flex-1 rounded bg-muted px-2 py-1 font-mono text-xs">{command}</code>
-              <Button size="sm" variant="ghost" onClick={() => copy(command, 'Command')}><Copy className="h-4 w-4" /></Button>
-            </div>
-          </li>
-          <li>
-            When it asks for your sign-in token, paste it. It is valid for about an hour; keep it to yourself.
-            <div className="mt-1">
-              <Button size="sm" variant="outline" className="gap-2" onClick={copyToken}><Copy className="h-4 w-4" />Copy sign-in token</Button>
-            </div>
-          </li>
-          <li>Close this dialog to see the new drafts, then review the type and links and publish each one.</li>
-        </ol>
+        <p className="text-sm text-muted-foreground">
+          Meetup&apos;s calendar has no posters, so add one to each draft before publishing.
+        </p>
+        <Button className="gap-2 self-start" onClick={syncNow} disabled={syncing}>
+          {syncing ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}
+          {syncing ? 'Syncing…' : 'Sync now'}
+        </Button>
+        <Collapsible open={showFallback} onOpenChange={setShowFallback}>
+          <CollapsibleTrigger asChild>
+            <Button variant="link" className="h-auto p-0 text-xs">If Meetup refuses our server</Button>
+          </CollapsibleTrigger>
+          <CollapsibleContent>
+            <ol className="mt-2 list-decimal space-y-3 pl-5 text-sm">
+              <li>
+                In a terminal, in the website&apos;s project folder, run:
+                <div className="mt-1 flex items-center gap-2">
+                  <code className="flex-1 rounded bg-muted px-2 py-1 font-mono text-xs">{command}</code>
+                  <Button size="sm" variant="ghost" onClick={() => copy(command, 'Command')}><Copy className="h-4 w-4" /></Button>
+                </div>
+              </li>
+              <li>
+                When it asks for your sign-in token, paste it. It is valid for about an hour; keep it to yourself.
+                <div className="mt-1">
+                  <Button size="sm" variant="outline" className="gap-2" onClick={copyToken}><Copy className="h-4 w-4" />Copy sign-in token</Button>
+                </div>
+              </li>
+              <li>Close this dialog to see the new drafts.</li>
+            </ol>
+          </CollapsibleContent>
+        </Collapsible>
       </DialogContent>
     </Dialog>
   );

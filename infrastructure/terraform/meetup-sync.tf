@@ -1,7 +1,37 @@
-# POST /meetups/sync-meetup — "Sync from Meetup" in the admin console.
-# Creates draft meetups for Meetup.com events not yet on the platform
-# (lambda/meetups-crud/meetup-sync.js). A static path segment takes precedence
-# over the sibling /meetups/{id}, so no meetup id can collide with it.
+# "Sync from Meetup": creates draft meetups for events on the group's public
+# Meetup calendar feed that are not yet on the platform
+# (lambda/meetups-crud/meetup-sync.js). Runs once a day, and from the admin
+# console through POST /meetups/sync-meetup. A static path segment takes
+# precedence over the sibling /meetups/{id}, so no meetup id can collide with it.
+
+# Once a day: 20:30 UTC, which is 02:00 IST.
+resource "aws_cloudwatch_event_rule" "meetup_sync" {
+  name                = "${var.project_name}-meetup-sync"
+  description         = "Daily read of the public Meetup calendar feed; new events become draft meetups"
+  schedule_expression = "cron(30 20 * * ? *)"
+
+  tags = {
+    Name = "${var.project_name}-meetup-sync"
+  }
+}
+
+resource "aws_cloudwatch_event_target" "meetup_sync" {
+  rule      = aws_cloudwatch_event_rule.meetup_sync.name
+  target_id = "meetup-sync"
+  arn       = aws_lambda_function.meetups_crud.arn
+
+  input = jsonencode({
+    task = "meetup-sync"
+  })
+}
+
+resource "aws_lambda_permission" "events_meetup_sync" {
+  statement_id  = "AllowEventBridgeInvokeMeetupSync"
+  action        = "lambda:InvokeFunction"
+  function_name = aws_lambda_function.meetups_crud.function_name
+  principal     = "events.amazonaws.com"
+  source_arn    = aws_cloudwatch_event_rule.meetup_sync.arn
+}
 
 resource "aws_api_gateway_resource" "meetups_sync_meetup" {
   rest_api_id = aws_api_gateway_rest_api.api.id

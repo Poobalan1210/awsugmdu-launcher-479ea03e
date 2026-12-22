@@ -1,14 +1,18 @@
 // "Sync from Meetup".
 //
-// Meetup answers HTTP 403 to requests from AWS, and its official API needs a
-// Meetup Pro plan, so this Lambda never calls Meetup. Instead
-// scripts/sync-meetup.mjs reads the group's past events on an organiser's
-// computer (where Meetup allows it) and posts them here. This creates the
-// ones not yet on the platform as DRAFT meetups, with the same title,
-// description, date, duration and poster that scripts/import-meetup-events.mjs
-// would set. Nothing is published and no attendance is marked, so no member is
-// emailed or awarded points: an organiser reviews each draft (type,
-// sprint/circle/college link, speakers) and publishes it as before.
+// Reads the group's public Meetup calendar feed (meetup-feed.js) and creates
+// the events not yet on the platform as DRAFT meetups with the same title,
+// description, date, duration and location. Meetup's API needs Meetup Pro
+// and its website's own endpoint refuses other callers, so the feed is the
+// one open source. It lists upcoming events, so an event is picked up once it
+// is announced. Nothing is published and no attendance is marked, so no
+// member is emailed or awarded points: an organiser reviews each draft (type,
+// sprint/circle/college link, speakers, poster) and publishes it as before.
+//
+// Runs on a daily schedule, from the admin console's "Sync from Meetup"
+// button, and from scripts/sync-meetup.mjs, which reads the feed on an
+// organiser's computer and sends the events here in case Meetup ever refuses
+// the feed to AWS.
 //
 // Safe to run repeatedly: an event is skipped when any meetup already links
 // to it, and a draft's id is derived from the Meetup event id with a
@@ -16,6 +20,9 @@
 
 const { ScanCommand, PutCommand } = require('@aws-sdk/lib-dynamodb');
 const { S3Client, PutObjectCommand } = require('@aws-sdk/client-s3');
+const { fetchFeedEvents } = require('./meetup-feed');
+
+const GROUP = process.env.MEETUP_GROUP_URLNAME || 'aws-user-group-madurai';
 
 const POSTERS_BUCKET = process.env.MEETUP_POSTERS_BUCKET || '';
 const POSTERS_CDN = process.env.CLOUDFRONT_MEETUP_POSTERS_DOMAIN || '';
@@ -49,7 +56,7 @@ function isMeetupHost(url, suffixes) {
  */
 function cleanEvent(e) {
   const id = String(e?.id ?? '');
-  if (!/^\d{1,20}$/.test(id)) throw new BadRequest('Each event needs a numeric Meetup id.');
+  if (!/^[A-Za-z0-9]{1,40}$/.test(id)) throw new BadRequest('Each event needs its Meetup event id.');
   const title = str(e.title, 300).trim();
   if (!title) throw new BadRequest(`Event ${id} has no title.`);
   if (Number.isNaN(Date.parse(e.dateTime))) throw new BadRequest(`Event ${id} has no valid dateTime.`);
@@ -67,7 +74,7 @@ function cleanEvent(e) {
     eventType: str(e.eventType, 40),
     eventUrl,
     posterUrl: isMeetupHost(posterUrl, ['meetupstatic.com', 'meetup.com']) ? posterUrl : undefined,
-    venue: e.venue ? { name: str(e.venue.name, 200), city: str(e.venue.city, 100) } : undefined,
+    venue: e.venue ? { name: str(e.venue.name, 300), city: str(e.venue.city, 100) } : undefined,
   };
 }
 
@@ -84,7 +91,7 @@ async function linkedMeetupIds(docClient, table) {
       ExclusiveStartKey,
     }));
     for (const m of page.Items || []) {
-      const id = String(m.meetupUrl || '').match(/events\/(\d+)/)?.[1];
+      const id = String(m.meetupUrl || '').match(/events\/([A-Za-z0-9]+)/)?.[1];
       if (id) { ids.add(id); if (m.date) dates.push(m.date); }
     }
     ExclusiveStartKey = page.LastEvaluatedKey;
@@ -151,14 +158,25 @@ function isValidDate(s) {
 
 /**
  * POST /meetups/sync-meetup
- *   { since: "YYYY-MM-DD", events: [{ id, title, description, dateTime,
- *     duration, eventType, eventUrl, posterUrl, venue: { name, city } }] }
- * Sent by scripts/sync-meetup.mjs. `since` is only echoed back.
+ *   {}            read Meetup's calendar feed here
+ *   { events: [{ id, title, description, dateTime, duration, eventType,
+ *     eventUrl, posterUrl, venue: { name, city } }] }
+ *                 events read by scripts/sync-meetup.mjs
+ * Also run by the daily schedule with no body.
  */
 async function syncFromMeetup({ docClient, table, body }) {
-  if (!Array.isArray(body?.events)) {
-    throw new BadRequest('Meetup blocks requests from our server. Run "npm run sync-meetup" on your computer instead.');
+  if (body?.events === undefined) {
+    let events;
+    try {
+      events = await fetchFeedEvents(GROUP);
+    } catch (error) {
+      const e = new Error(`Could not read Meetup's calendar (${error.message}). Run "npm run sync-meetup" on your computer instead.`);
+      e.statusCode = 502;
+      throw e;
+    }
+    body = { ...body, events };
   }
+  if (!Array.isArray(body.events)) throw new BadRequest('"events" must be a list.');
   if (body.events.length > MAX_EVENTS_PER_REQUEST) {
     throw new BadRequest(`Send at most ${MAX_EVENTS_PER_REQUEST} events per request.`);
   }

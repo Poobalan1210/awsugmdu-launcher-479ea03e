@@ -113,7 +113,7 @@ const handleRequest = async (event) => {
         try {
           return createResponse(200, await syncFromMeetup({ docClient, table: MEETUPS_TABLE, body }));
         } catch (error) {
-          if (error.statusCode === 400) return createResponse(400, { error: error.message });
+          if (error.statusCode === 400 || error.statusCode === 502) return createResponse(error.statusCode, { error: error.message });
           console.error('Meetup sync failed:', error);
           return createResponse(500, { error: `Meetup sync failed: ${error.message}` });
         }
@@ -2231,4 +2231,18 @@ exports.__test__ = {
   __getCommands: () => ({ UpdateCommand, GetCommand, ScanCommand }),
 };
 
-exports.handler = withVerifiedAuth(handleRequest);
+const apiHandler = withVerifiedAuth(handleRequest);
+
+// The daily EventBridge rule (meetup-sync.tf) invokes this function directly
+// with { task: "meetup-sync" }. Requests through API Gateway always carry
+// httpMethod and cannot set top-level fields, so they never take this path.
+exports.handler = async (event, context) => {
+  if (event && event.task === 'meetup-sync' && !event.httpMethod) {
+    const result = await syncFromMeetup({ docClient, table: MEETUPS_TABLE, body: {} });
+    console.log('Scheduled Meetup sync:', JSON.stringify({
+      checked: result.checked, created: result.created, failed: result.failed, remaining: result.remaining,
+    }));
+    return result;
+  }
+  return apiHandler(event, context);
+};

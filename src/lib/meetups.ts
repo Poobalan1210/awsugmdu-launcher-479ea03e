@@ -98,6 +98,27 @@ export async function publishMeetup(id: string, publish: boolean): Promise<Meetu
   return response.meetup;
 }
 
+export interface MeetupSyncResult {
+  since: string | null;
+  checked: number;
+  alreadyOnPlatform: number;
+  created: { id: string; title: string; date: string }[];
+  failed: { meetupId: string; error: string }[];
+  remaining: number;
+}
+
+/**
+ * Read the group's public Meetup calendar feed on the server and add new
+ * events as drafts. Organisers only. Drafts are never published and no
+ * attendance is marked.
+ */
+export async function syncFromMeetup(): Promise<MeetupSyncResult> {
+  return callApi<MeetupSyncResult>('/meetups/sync-meetup', {
+    method: 'POST',
+    body: JSON.stringify({}),
+  });
+}
+
 export async function deleteMeetup(id: string): Promise<void> {
   await callApi(`/meetups/${id}`, {
     method: 'DELETE',

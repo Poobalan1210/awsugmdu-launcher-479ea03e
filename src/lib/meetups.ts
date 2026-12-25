@@ -1,5 +1,6 @@
 import { callApi } from './api';
 import { Meetup, MeetupType } from '@/data/mockData';
+import type { SocialPlan } from './socialPlan';
 
 export type { MeetupType };
 
@@ -33,6 +34,8 @@ export interface CreateMeetupData {
   speakerPoints?: number;
   volunteerPoints?: number;
   hostPoints?: number;
+  /** Posts the drafting agent should write. null removes the plan. */
+  socialPlan?: SocialPlan | null;
 }
 
 export interface UpdateMeetupData extends Partial<CreateMeetupData> {

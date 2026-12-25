@@ -67,6 +67,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       badges: profile.badges || [],
       joinedDate: profile.joinedDate || new Date().toISOString(),
       role,
+      communityRoles: communityRoleValues,
       bio: profile.bio,
       designation: profile.designation,
       company: (profile as any).companyName || profile.company,

@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import * as React from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Header } from '@/components/layout/Header';
 import { Footer } from '@/components/layout/Footer';
@@ -24,7 +25,7 @@ import {
   DropdownMenuLabel,
   DropdownMenuSeparator,
 } from '@/components/ui/dropdown-menu';
-import { Plus, Calendar, Users, CheckCircle, XCircle, Clock, Rocket, ExternalLink, MessageSquare, Award, Link2, Copy, Mail, Edit, Trash2, Eye, FileText, User, Video, Upload, X, Check, ChevronDown, GraduationCap, Trophy, ListTodo, ClipboardCheck, Target, Shield, UserCog, Medal, ShoppingBag, Loader2, Cloud, Star, Code2, Sparkles, Image as ImageIcon, MoreHorizontal, Swords, RefreshCw } from 'lucide-react';
+import { Plus, Calendar, Users, CheckCircle, XCircle, Clock, Rocket, ExternalLink, MessageSquare, Award, Link2, Copy, Mail, Edit, Trash2, Eye, FileText, User, Video, Upload, X, Check, ChevronDown, GraduationCap, Trophy, ListTodo, ClipboardCheck, Target, Shield, UserCog, Medal, ShoppingBag, Loader2, Cloud, Star, Code2, Sparkles, Image as ImageIcon, MoreHorizontal, Swords, RefreshCw, Megaphone } from 'lucide-react';
 import { mockMeetups, Sprint, User as UserType, predefinedTasks, getTaskById, communityRoles, mockUserRoles, CommunityRole, UserRoleAssignment, PointActivity, mockPointActivities, Meetup, MeetupType, Hackathon, mockBadges, Badge as BadgeType, BadgeCriteriaType, criteriaTypeLabels, BadgeCriteria, mockUsers } from '@/data/mockData';
 import { createMeetup, updateMeetup, publishMeetup, getMeetups, CreateMeetupData, UpdateMeetupData, deleteMeetup, endMeetup, inviteSpeaker, getActiveSpeakers, syncFromMeetup } from '@/lib/meetups';
 import { getSpotlightSubmissions, reviewSpotlight, deleteSpotlight } from '@/lib/spotlight';
@@ -44,6 +45,9 @@ import { toast } from 'sonner';
 import { BadgeImage } from '@/components/badges/BadgeImage';
 import { useAuth } from '@/contexts/AuthContext';
 import StoreManagement from '@/components/admin/StoreManagement';
+import SocialTab from '@/components/admin/tabs/SocialTab';
+import SocialPlanFields from '@/components/admin/social/SocialPlanFields';
+import type { SocialPlan } from '@/lib/socialPlan';
 import AchievementsManagement from '@/components/admin/AchievementsManagement';
 import CirclesManagement from '@/components/admin/CirclesManagement';
 import SprintsTab from '@/components/admin/tabs/SprintsTab';
@@ -437,6 +441,8 @@ function MarkAttendanceDialog({
   );
 }
 
+const AGENT_WRITING = 'The agent is writing the posts. They will be in the Social tab in about a minute.';
+
 function CreateMeetupDialog({ onSuccess, allUsers = [] }: { onSuccess?: () => void; allUsers?: UserType[] }) {
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -472,6 +478,7 @@ function CreateMeetupDialog({ onSuccess, allUsers = [] }: { onSuccess?: () => vo
     endDate: ''
   });
 
+  const [socialPlan, setSocialPlan] = useState<SocialPlan | null>(null);
   const [peopleData, setPeopleData] = useState<{
     speakers?: any[];
     hosts?: any[];
@@ -598,15 +605,17 @@ function CreateMeetupDialog({ onSuccess, allUsers = [] }: { onSuccess?: () => vo
         // Not gated on type — any event can also belong to a hackathon.
         hackathonId: formData.hackathonId || undefined,
         sessionPoints: ((formData.type === 'college-champ' || formData.type === 'cloud-club') && formData.sessionPoints) ? parseInt(formData.sessionPoints) : undefined,
-        endDate: formData.endDate || undefined
+        endDate: formData.endDate || undefined,
+        socialPlan: socialPlan || undefined
       };
 
       await createMeetup(meetupData);
-      toast.success('Meetup created successfully!');
+      toast.success('Meetup created successfully!', socialPlan?.posts.length ? { description: AGENT_WRITING } : undefined);
       setOpen(false);
       onSuccess?.();
 
       // Reset form
+      setSocialPlan(null);
       setFormData({
         title: '',
         description: '',
@@ -1127,6 +1136,8 @@ function CreateMeetupDialog({ onSuccess, allUsers = [] }: { onSuccess?: () => vo
             </p>
           </div>
 
+          <SocialPlanFields event={formData} value={socialPlan} onChange={setSocialPlan} />
+
           <div className="flex gap-2 pt-4 border-t">
             <Button type="submit" className="flex-1" disabled={loading}>
               {loading ? 'Creating...' : 'Create Meetup'}
@@ -1194,6 +1205,7 @@ function EditMeetupDialog({
     endDate: meetup.endDate || ''
   });
 
+  const [socialPlan, setSocialPlan] = useState<SocialPlan | null>(meetup.socialPlan || null);
   const [peopleData, setPeopleData] = useState<{
     speakers?: any[];
     hosts?: any[];
@@ -1294,11 +1306,14 @@ function EditMeetupDialog({
         sessionPoints: ((formData.type === 'college-champ' || formData.type === 'cloud-club') && formData.sessionPoints)
           ? parseInt(formData.sessionPoints)
           : undefined,
-        endDate: formData.endDate || undefined
+        endDate: formData.endDate || undefined,
+        socialPlan
       };
 
       await updateMeetup(meetup.id, updateData);
-      toast.success('Meetup updated successfully!');
+      const planChanged = JSON.stringify(socialPlan?.posts || []) !== JSON.stringify(meetup.socialPlan?.posts || [])
+        || (socialPlan?.note || '') !== (meetup.socialPlan?.note || '');
+      toast.success('Meetup updated successfully!', socialPlan?.posts.length && planChanged ? { description: AGENT_WRITING } : undefined);
       setOpen(false);
       onSuccess?.();
     } catch (error) {
@@ -1748,6 +1763,8 @@ function EditMeetupDialog({
               Supports Markdown and HTML. This will be displayed on the meetup detail page.
             </p>
           </div>
+
+          <SocialPlanFields event={formData} value={socialPlan} onChange={setSocialPlan} />
 
           <div className="flex gap-2 pt-4 border-t">
             <Button type="submit" className="flex-1" disabled={loading}>
@@ -7110,9 +7127,10 @@ function SpotlightManagementTab({
 export default function Admin() {
   const { user: authUser, refreshUser } = useAuth();
   const [activeTab, setActiveTab] = useState('sprints');
-  // Judges only have the Hackathons tab, so don't drop them on Sprints. Runs as
-  // an effect because authUser resolves asynchronously after first render.
-  const [judgeTabApplied, setJudgeTabApplied] = useState(false);
+  // Where the page opens is decided once, in an effect, because authUser
+  // resolves asynchronously after first render.
+  const [landingTabApplied, setLandingTabApplied] = useState(false);
+  const [searchParams] = useSearchParams();
   const [meetupCount, setMeetupCount] = useState(0);
   const [allUsers, setAllUsers] = useState<UserType[]>([]);
   const [loadingUsers, setLoadingUsers] = useState(false);
@@ -7126,6 +7144,9 @@ export default function Admin() {
   // Judges get the Hackathons tab in review-only mode: they score submissions
   // but cannot create, edit or delete hackathons.
   const isJudge = authUser?.role === 'judge';
+  // From the full role list, since someone on the team may also be a judge.
+  const isSocialTeam = !!authUser?.communityRoles?.includes('social_media');
+  const canUseSocial = isAdmin || isSocialTeam;
 
   // Derived submission stats
   const allSubmissions = sprints.flatMap(s => 
@@ -7209,16 +7230,20 @@ export default function Admin() {
     }
   }, [isAdmin, activeTab]);
 
-  // A judge has no Sprints access, so land them on the only tab they can use.
+  // Links in the social calendar's emails open its tab. Otherwise judges and
+  // the social media team, who have no Sprints access, land on their own tab.
+  const socialLinked = searchParams.get('tab') === 'social';
   useEffect(() => {
-    if (isJudge && !isAdmin && !judgeTabApplied) {
-      setActiveTab('hackathons');
-      setJudgeTabApplied(true);
-    }
-  }, [isJudge, isAdmin, judgeTabApplied]);
+    if (!authUser || landingTabApplied) return;
+    setLandingTabApplied(true);
+    if (canUseSocial && socialLinked) setActiveTab('social');
+    else if (isAdmin || isSpeaker) return;
+    else if (isJudge) setActiveTab('hackathons');
+    else if (isSocialTeam) setActiveTab('social');
+  }, [authUser, landingTabApplied, canUseSocial, socialLinked, isAdmin, isSpeaker, isJudge, isSocialTeam]);
 
 
-  if (!isAdmin && !isSpeaker && !isJudge) {
+  if (!isAdmin && !isSpeaker && !isJudge && !isSocialTeam) {
     return (
       <div className="min-h-screen flex flex-col">
         <Header />
@@ -7249,8 +7274,8 @@ export default function Admin() {
             </div>
           </div>
 
-          {/* Quick Stats */}
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-8">
+          {/* Quick Stats. The social media team has no access to these numbers. */}
+          {(isAdmin || isSpeaker || isJudge) && <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-8">
             <Card className="glass-card">
               <CardContent className="p-4 text-center">
                 <div className="text-3xl font-bold text-primary">{pendingSubmissions.length}</div>
@@ -7275,7 +7300,7 @@ export default function Admin() {
                 <p className="text-sm text-muted-foreground">Total Meetups</p>
               </CardContent>
             </Card>
-          </div>
+          </div>}
 
           <Tabs value={activeTab} onValueChange={setActiveTab}>
             {/* h-auto + justify-start: the base TabsList is a fixed-height,
@@ -7356,6 +7381,12 @@ export default function Admin() {
                   Hackathons
                 </TabsTrigger>
               )}
+              {canUseSocial && (
+                <TabsTrigger value="social" className="gap-2">
+                  <Megaphone className="h-4 w-4" />
+                  Social
+                </TabsTrigger>
+              )}
             </TabsList>
 
             <TabsContent value="sprints" className="space-y-6">
@@ -7369,6 +7400,12 @@ export default function Admin() {
             {(isAdmin || isJudge) && (
               <TabsContent value="hackathons" className="space-y-6">
                 <HackathonsTab canManage={isAdmin} />
+              </TabsContent>
+            )}
+
+            {canUseSocial && (
+              <TabsContent value="social" className="space-y-6">
+                <SocialTab isLead={isAdmin} />
               </TabsContent>
             )}
 

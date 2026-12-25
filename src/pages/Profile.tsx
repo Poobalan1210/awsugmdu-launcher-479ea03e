@@ -777,6 +777,7 @@ export default function Profile() {
                                         role === 'cloud_club_captain' ? 'bg-emerald-500/10 text-emerald-600 border-emerald-500/30 hover:bg-emerald-500/20' :
                                           role === 'mentor' ? 'bg-teal-500/10 text-teal-600 border-teal-500/30 hover:bg-teal-500/20' :
                                             role === 'judge' ? 'bg-indigo-500/10 text-indigo-600 border-indigo-500/30 hover:bg-indigo-500/20' :
+                                              role === 'social_media' ? 'bg-pink-500/10 text-pink-600 border-pink-500/30 hover:bg-pink-500/20' :
                                           ''
                                 } text-sm font-medium`}
                             >

@@ -129,6 +129,10 @@ resource "aws_dynamodb_table" "meetups" {
   billing_mode = "PAY_PER_REQUEST"
   hash_key     = "id"
 
+  # Tells the social drafting agent when an event or its social media plan changes.
+  stream_enabled   = true
+  stream_view_type = "NEW_AND_OLD_IMAGES"
+
   attribute {
     name = "id"
     type = "S"
@@ -2349,6 +2353,9 @@ resource "aws_api_gateway_deployment" "api" {
       aws_api_gateway_integration.builder_center_any_lambda.id,
       aws_api_gateway_integration.builder_center_proxy_any_lambda.id,
       aws_lambda_function.builder_center_crud.source_code_hash,
+      # Social media calendar behind a greedy proxy
+      aws_api_gateway_integration.social_proxy_any_lambda.id,
+      aws_lambda_function.social_crud.source_code_hash,
     ]))
   }
 
@@ -2582,6 +2589,8 @@ resource "aws_api_gateway_deployment" "api" {
     # Builder Center backfill
     aws_api_gateway_integration.builder_center_any_lambda,
     aws_api_gateway_integration.builder_center_proxy_any_lambda,
+    # Social media calendar
+    aws_api_gateway_integration.social_proxy_any_lambda,
   ]
 
   rest_api_id = aws_api_gateway_rest_api.api.id

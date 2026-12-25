@@ -154,7 +154,7 @@ async function assignRole(event) {
   }
   
   // Validate role
-  const validRoles = ['member', 'volunteer', 'organiser', 'champ', 'cloud_club_captain', 'speaker', 'mentor', 'judge', 'admin'];
+  const validRoles = ['member', 'volunteer', 'organiser', 'champ', 'cloud_club_captain', 'speaker', 'mentor', 'judge', 'social_media', 'admin'];
   if (!validRoles.includes(role)) {
     return createResponse(400, { error: 'Invalid role' });
   }

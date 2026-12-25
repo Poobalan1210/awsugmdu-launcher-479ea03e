@@ -1,0 +1,89 @@
+{
+  "notes": [
+    "Use these for tone, order and length. Never copy their facts, dates, prizes or links into another event.",
+    "Based on messages the group really posted. 'basis' says what was changed. Links are replaced with EXAMPLE."
+  ],
+  "examples": [
+    {
+      "id": "summer-party",
+      "step": "launch",
+      "eventType": "in_person",
+      "channel": "whatsapp",
+      "basis": "posted, shortened",
+      "why": "Local, specific and playful. A member replied \"Waiting to attend\". Another asked \"Do I need to register?\", so the last line now answers that.",
+      "text": "☀️ Madurai summer is hitting different this April, so we decided to make it a party.\n\n*Kodai Cloud Kondattam* is half a day of AWS, Kiro and fun. Our chief guest is not human: Bumblebee, an AI-driven DeepRacer car, will be there to meet you.\n\nOh, and there's Jigarthanda 🥤\n\n📅 Saturday, 25 April, 9 AM - 1 PM\nStartupTN Madurai Regional Hub\nSeats are limited, so please register:\nhttps://www.meetup.com/aws-user-group-madurai/events/EXAMPLE/"
+    },
+    {
+      "id": "zero-bill",
+      "step": "day_before",
+      "eventType": "online_sprint",
+      "channel": "whatsapp",
+      "basis": "posted on the morning of the event, reworded for the day before",
+      "why": "Opens with a worry the reader really has, then says what they will be able to do.",
+      "text": "Ever hesitated to try AWS because of surprise cloud bills? 🤔\n\nJoin us *tomorrow* and build with a database, auth and storage running on your own laptop first, before spending a single rupee on AWS.\n\n🕙 Saturday, 4 July, 10 AM IST, online\nhttps://www.meetup.com/aws-user-group-madurai/events/EXAMPLE/"
+    },
+    {
+      "id": "got-an-hour",
+      "step": "launch",
+      "eventType": "online_sprint",
+      "channel": "whatsapp",
+      "basis": "posted, shortened",
+      "why": "Says how little time it takes and what you leave with. This wording replaced a draft that the lead said had too much information and no clear reason to join.",
+      "text": "🚀 *Got an hour? Build an AI agent and submit your hackathon entry.*\n\nWe'll build it together, step by step, using Strands Decider 2B, Amazon Bedrock and Kiro. Registered teams get free access to the model, so you don't need a powerful laptop.\n\n🏆 3 winners each get $5,000 in AWS credits.\n\n📅 Sunday, 18 October, 10 AM IST, online\nBring your laptop and build along.\nhttps://www.meetup.com/aws-user-group-madurai/events/EXAMPLE/"
+    },
+    {
+      "id": "hour-away",
+      "step": "one_hour",
+      "eventType": "circle",
+      "channel": "whatsapp",
+      "basis": "posted, link replaced",
+      "why": "Short enough to read in full, with a real reason to turn up live.",
+      "text": "We're an hour away ⏰ Tonight you'll watch an agent go from idea to submission, live.\n\nJoin us at 7 PM IST:\nhttps://meet.google.com/EXAMPLE"
+    },
+    {
+      "id": "live-now",
+      "step": "live",
+      "eventType": "online_sprint",
+      "channel": "whatsapp",
+      "basis": "posted, shortened",
+      "why": "One line of context, then the link.",
+      "text": "🔴 *We're live now!* Bring an idea and build your first Strands Decider agent along with us.\n\nhttps://www.youtube.com/live/EXAMPLE"
+    },
+    {
+      "id": "doors-open",
+      "step": "arrival",
+      "eventType": "in_person",
+      "channel": "whatsapp",
+      "basis": "posted, shortened",
+      "why": "Pure logistics on the morning. The original was pasted twice with two different start times, so check the times.",
+      "text": "Good morning! Doors are open from 9:30 AM and the workshop starts at 10 AM.\n\nStartupTN Madurai Regional Hub\nhttps://maps.app.goo.gl/EXAMPLE\n\nSee you soon!"
+    },
+    {
+      "id": "hackathon-thanks",
+      "step": "thanks",
+      "eventType": "online_sprint",
+      "channel": "whatsapp",
+      "basis": "posted, shortened",
+      "why": "Reminds people what they can now do, then gives the next step and the links.",
+      "text": "Thanks to everyone who joined today! ❤️\n\nYou now know what a decision model is and how to finish your hackathon submission. Make your use case strong, and help one friend complete theirs too.\n\nHackathon kit: https://www.awsugmdu.in/hackathons\nRecording: https://www.youtube.com/live/EXAMPLE"
+    },
+    {
+      "id": "hometown",
+      "step": "launch",
+      "eventType": "online_sprint",
+      "channel": "linkedin",
+      "basis": "posted for a hackathon, shortened",
+      "why": "The lead's feedback on this one: a perfect hook, clear steps, and after one read you know what to do. It also separates what the hackathon offers from what the user group offers.",
+      "text": "Got an idea that could make life better in your hometown? Build it 🌱\n\nFrom improving education and healthcare to tackling climate challenges, this is your chance to turn a local problem into something meaningful. The Strands SDK Hackathon is asking builders to start with a workshop and create AI agents that make a difference. And you don't have to figure out where to start alone.\n\nAWS User Group Madurai made STRANDS-SHIP, a free Kiro Power that helps you brainstorm ideas, design your agent, compare it with a simple baseline, record your demo and check your submission. Everything you need to move from \"I have an idea\" to \"I built this\".\n\nHere's your starting point:\n- Register at awsugmdu.in to get STRANDS-SHIP.\n- Pick a track: education, health or climate resilience.\n- Complete the free Strands SDK workshop and start building.\n\n🏆 3 winners each receive $5,000 in AWS credits and a swag bundle.\n🗓️ Submit by 4 November 2026\n\nRegister: https://www.awsugmdu.in/hackathons\n\n#StrandsSDK #AWSUserGroupMadurai #BuildForMadurai #Kiro"
+    },
+    {
+      "id": "qa-recap",
+      "step": "thanks",
+      "eventType": "online_sprint",
+      "channel": "linkedin",
+      "basis": "posted, shortened, member names removed",
+      "why": "Built around one true detail from the day instead of general praise.",
+      "text": "We planned a one-hour session on Kiro Crew. Then came the questions.\n\nWe ended up spending more than 30 minutes on Q&A alone, and that is the part that made us happiest. People were challenging ideas and working out what they could actually build.\n\nTo everyone who joined, stayed and asked: thank you! 💜\n\nWatch the recording: https://www.youtube.com/live/EXAMPLE\n\n#AWSUserGroupMadurai #BuildersSkillSprint #KiroCrew #AWSCommunity"
+    }
+  ]
+}

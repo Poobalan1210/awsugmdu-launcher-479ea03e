@@ -9,7 +9,7 @@ import type { AgentConfig } from '@/lib/circles';
 export type UserRole = 'organiser' | 'speaker' | 'member' | 'admin' | 'judge';
 
 // Extended roles for community management
-export type CommunityRole = 'member' | 'volunteer' | 'organiser' | 'champ' | 'cloud_club_captain' | 'speaker' | 'mentor' | 'judge' | 'admin';
+export type CommunityRole = 'member' | 'volunteer' | 'organiser' | 'champ' | 'cloud_club_captain' | 'speaker' | 'mentor' | 'judge' | 'social_media' | 'admin';
 
 export interface UserRoleAssignment {
   id: string;
@@ -39,6 +39,7 @@ export const communityRoles: { value: CommunityRole; label: string; description:
   { value: 'speaker', label: 'Speaker', description: 'Delivers sessions and talks at events', color: 'bg-rose-500', icon: '🎤' },
   { value: 'mentor', label: 'Mentor', description: 'Guides hackathon teams and individual builders', color: 'bg-teal-500', icon: '🧭' },
   { value: 'judge', label: 'Judge', description: 'Reviews hackathon submissions and awards points', color: 'bg-indigo-500', icon: '⚖️' },
+  { value: 'social_media', label: 'Social Media Team', description: 'Writes and publishes posts in the social calendar', color: 'bg-pink-500', icon: '📣' },
   { value: 'organiser', label: 'Organiser', description: 'Organizes and manages community events with admin access', color: 'bg-purple-600', icon: '👑' },
   { value: 'admin', label: 'Admin', description: 'Full administrative access to the platform (legacy)', color: 'bg-red-600', icon: '⚙️' },
 ];
@@ -87,6 +88,8 @@ export interface User {
   joinedDate: string;
   bio?: string;
   role: UserRole;
+  /** Every assigned community role. `role` above keeps only the broadest one. */
+  communityRoles?: string[];
   designation?: string;
   company?: string;
   linkedIn?: string;
@@ -597,6 +600,7 @@ export interface Meetup {
   feedbackEnabled?: boolean; // Admin toggle - when true, post-event feedback form is visible to attendees
   eventPhotos?: string[]; // URLs of post-event photos
   eventReport?: { url: string; fileName: string }; // Post-event report (for college-champ sessions)
+  socialPlan?: import('@/lib/socialPlan').SocialPlan; // Social posts to write (organisers only)
 }
 
 export interface MeetupPerson {

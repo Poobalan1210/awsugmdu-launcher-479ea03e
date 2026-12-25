@@ -1,0 +1,10 @@
+{
+  "name": "social-agent",
+  "version": "1.0.0",
+  "description": "Drafts social posts for each published meetup into the social calendar",
+  "main": "agent.js",
+  "type": "commonjs",
+  "scripts": {
+    "test": "node --test agent.test.js"
+  }
+}

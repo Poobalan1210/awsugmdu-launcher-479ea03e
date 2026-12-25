@@ -168,6 +168,7 @@ EMAIL_SHARED_CONSUMERS=(
   "meetup-reminder"
   "hackathons-crud"
   "campaign-crud"
+  "social-crud"
 )
 
 if [ -f "lambda/shared/email.js" ]; then

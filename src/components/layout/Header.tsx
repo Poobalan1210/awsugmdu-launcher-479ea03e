@@ -76,6 +76,7 @@ export function Header() {
 
   const isAdmin = user?.role === 'organiser' || user?.role === 'admin';
   const isSpeaker = user?.role === 'speaker';
+  const isSocialTeam = !!user?.communityRoles?.includes('social_media');
   const isProgramsActive = programItems.some(item => location.pathname === item.path);
 
   const linkClass = (active: boolean) =>
@@ -166,7 +167,7 @@ export function Header() {
           </NavigationMenuList>
         </NavigationMenu>
 
-        {(isAdmin || isSpeaker) && <Link to="/admin" className={`px-3 py-2 rounded-md text-sm font-medium transition-colors flex items-center gap-1 ${location.pathname.startsWith('/admin') ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground hover:bg-muted'}`}>
+        {(isAdmin || isSpeaker || isSocialTeam) && <Link to="/admin" className={`px-3 py-2 rounded-md text-sm font-medium transition-colors flex items-center gap-1 ${location.pathname.startsWith('/admin') ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground hover:bg-muted'}`}>
           <Shield className="h-4 w-4" />
           Admin
         </Link>}
@@ -213,7 +214,7 @@ export function Header() {
                   Profile
                 </Link>
               </DropdownMenuItem>
-              {(isAdmin || isSpeaker) && (
+              {(isAdmin || isSpeaker || isSocialTeam) && (
                 <DropdownMenuItem asChild>
                   <Link to="/admin" className="flex items-center cursor-pointer">
                     <Shield className="h-4 w-4 mr-2" />
@@ -286,7 +287,7 @@ export function Header() {
           );
         })}
 
-        {(isAdmin || isSpeaker) && <Link to="/admin" onClick={() => setMobileMenuOpen(false)} className={`px-4 py-3 rounded-md text-sm font-medium transition-colors flex items-center gap-2 ${location.pathname.startsWith('/admin') ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground hover:bg-muted'}`}>
+        {(isAdmin || isSpeaker || isSocialTeam) && <Link to="/admin" onClick={() => setMobileMenuOpen(false)} className={`px-4 py-3 rounded-md text-sm font-medium transition-colors flex items-center gap-2 ${location.pathname.startsWith('/admin') ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground hover:bg-muted'}`}>
           <Shield className="h-4 w-4" />
           Admin Panel
         </Link>}

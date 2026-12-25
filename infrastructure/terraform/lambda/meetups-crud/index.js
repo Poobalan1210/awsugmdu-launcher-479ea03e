@@ -4,6 +4,7 @@ const crypto = require('crypto');
 const { authorize, createUnauthorizedResponse, extractUserId, getUserRoles } = require('./shared/auth');
 const { sendEmail, renderEmail, APP_URL } = require('./shared/email');
 const { withVerifiedAuth, callerId, callerIsAdmin } = require('./verify-auth');
+const { cleanSocialPlan } = require('./social-plan');
 const { syncFromMeetup } = require('./meetup-sync');
 
 const client = new DynamoDBClient({ region: process.env.AWS_REGION });
@@ -348,6 +349,13 @@ async function createMeetup(event) {
     });
   }
 
+  let socialPlan;
+  try {
+    socialPlan = cleanSocialPlan(body.socialPlan);
+  } catch (error) {
+    return createResponse(400, { error: error.message });
+  }
+
   // Validate sprint selection if type is skill-sprint
   if (type === 'skill-sprint' && !sprintId) {
     return createResponse(400, {
@@ -450,6 +458,7 @@ async function createMeetup(event) {
     speakers: speakers || [],
     hosts: hosts || [],
     volunteers: volunteers || [],
+    ...(socialPlan ? { socialPlan } : {}),
     createdAt: now,
     updatedAt: now
   };
@@ -613,6 +622,23 @@ async function updateMeetup(id, event) {
       updateExpressions.push(`#${field} = :${field}`);
     }
   });
+
+  // Same rule for the social media plan, which is checked first.
+  if (body.socialPlan !== undefined) {
+    let plan;
+    try {
+      plan = cleanSocialPlan(body.socialPlan);
+    } catch (error) {
+      return createResponse(400, { error: error.message });
+    }
+    expressionAttributeNames['#socialPlan'] = 'socialPlan';
+    if (plan) {
+      expressionAttributeValues[':socialPlan'] = plan;
+      updateExpressions.push('#socialPlan = :socialPlan');
+    } else {
+      removeExpressions.push('#socialPlan');
+    }
+  }
 
   // Always update updatedAt
   expressionAttributeNames['#updatedAt'] = 'updatedAt';
@@ -1108,8 +1134,10 @@ async function callerIsOrganiser(event) {
 
 // Strip sensitive speaker-invitation fields and drop not-yet-accepted invitees
 // from a meetup before returning it to a non-organiser (public) viewer.
-function sanitizeMeetupForPublic(meetup) {
-  if (!meetup || !Array.isArray(meetup.speakers)) return meetup;
+function sanitizeMeetupForPublic(fullMeetup) {
+  if (!fullMeetup) return fullMeetup;
+  const { socialPlan, ...meetup } = fullMeetup; // for organisers only
+  if (!Array.isArray(meetup.speakers)) return meetup;
   const speakers = meetup.speakers
     .filter(isActiveSpeakerEntry)
     .map(({ inviteToken, invitedEmail, inviteStatus, invitedAt, respondedAt,

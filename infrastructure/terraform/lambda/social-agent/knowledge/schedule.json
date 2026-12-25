@@ -1,0 +1,52 @@
+{
+  "timezone": "Asia/Kolkata",
+  "notes": [
+    "daysBefore counts calendar days before the event; time is Indian time. minutesBefore counts back from the start time.",
+    "Skip a step whose time has already passed when the event is published. If the launch time has passed, create the launch post for the next allowed hour instead.",
+    "Never schedule before 08:00 or after 21:00. If a step lands outside that, move it to the nearest allowed hour, and skip it if that is after the event starts.",
+    "If the venue, date, time or link changes, redraft every post that is not published yet and mark it for review again."
+  ],
+  "eventTypes": {
+    "in_person": {
+      "use": "City meetups at a venue, open to everyone",
+      "steps": [
+        { "step": "launch", "daysBefore": 14, "time": "10:00", "channels": ["whatsapp", "linkedin", "instagram"] },
+        { "step": "reason_to_come", "daysBefore": 7, "time": "10:00", "channels": ["whatsapp", "linkedin", "instagram"] },
+        { "step": "few_days", "daysBefore": 3, "time": "10:00", "channels": ["whatsapp"] },
+        { "step": "day_before", "daysBefore": 1, "time": "10:00", "channels": ["whatsapp", "linkedin", "instagram"] },
+        { "step": "arrival", "minutesBefore": 120, "channels": ["whatsapp"] },
+        { "step": "thanks", "daysBefore": -1, "time": "10:00", "channels": ["whatsapp", "linkedin", "instagram"] }
+      ]
+    },
+    "online_sprint": {
+      "use": "Monthly Builders Skill Sprint sessions and other large online sessions",
+      "steps": [
+        { "step": "launch", "daysBefore": 7, "time": "10:00", "channels": ["whatsapp", "linkedin", "instagram"] },
+        { "step": "few_days", "daysBefore": 3, "time": "10:00", "channels": ["whatsapp"] },
+        { "step": "day_before", "daysBefore": 1, "time": "10:00", "channels": ["whatsapp", "linkedin", "instagram"] },
+        { "step": "one_hour", "minutesBefore": 60, "channels": ["whatsapp"] },
+        { "step": "live", "minutesBefore": 0, "channels": ["whatsapp"] },
+        { "step": "thanks", "daysBefore": -1, "time": "10:00", "channels": ["whatsapp", "linkedin", "instagram"] }
+      ]
+    },
+    "circle": {
+      "use": "Short Builder Circle and Women in Tech Circle sessions",
+      "steps": [
+        { "step": "launch", "daysBefore": 2, "time": "10:00", "channels": ["whatsapp", "linkedin", "instagram"] },
+        { "step": "one_hour", "minutesBefore": 60, "channels": ["whatsapp"] }
+      ]
+    },
+    "college": {
+      "use": "Events inside a college. The college leads fill the seats, so the main group only hears about the result.",
+      "steps": [
+        { "step": "thanks", "daysBefore": -1, "time": "10:00", "channels": ["whatsapp", "linkedin", "instagram"] }
+      ]
+    }
+  },
+  "wordLimits": {
+    "whatsapp": { "launch": 70, "reason_to_come": 60, "few_days": 45, "day_before": 60, "arrival": 50, "one_hour": 35, "live": 25, "thanks": 60 },
+    "linkedin": { "launch": 220, "reason_to_come": 150, "day_before": 130, "thanks": 150 },
+    "instagram": { "launch": 70, "reason_to_come": 60, "day_before": 50, "thanks": 80 }
+  },
+  "maxEmojis": { "whatsapp": 3, "linkedin": 6, "instagram": 6 }
+}

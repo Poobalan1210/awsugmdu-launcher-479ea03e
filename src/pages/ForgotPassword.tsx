@@ -8,7 +8,9 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { InputOTP, InputOTPGroup, InputOTPSlot } from '@/components/ui/input-otp';
 import { useAuth } from '@/contexts/AuthContext';
 import { useToast } from '@/hooks/use-toast';
+import { useAuthLinks } from '@/hooks/useAuthLinks';
 import { isUnverifiedEmailResetError, messageOf } from '@/lib/authErrors';
+import { PASSWORD_HINT, isAcceptablePassword } from '@/lib/password';
 import logo from '@/assets/logo.png';
 
 // 'verifyEmail' covers accounts whose signup stopped before the email code:
@@ -25,6 +27,7 @@ export default function ForgotPassword() {
   const [error, setError] = useState<string | null>(null);
 
   const navigate = useNavigate();
+  const links = useAuthLinks();
   const { resetPassword, confirmResetPassword, confirmSignUp, resendConfirmationCode } = useAuth();
   const { toast } = useToast();
 
@@ -80,8 +83,8 @@ export default function ForgotPassword() {
       setError('Please enter the 6-digit code from your email.');
       return;
     }
-    if (newPassword.length < 8) {
-      setError('Password must be at least 8 characters.');
+    if (!isAcceptablePassword(newPassword)) {
+      setError(PASSWORD_HINT);
       return;
     }
 
@@ -92,7 +95,7 @@ export default function ForgotPassword() {
         title: 'Password reset',
         description: 'Your password has been updated. Please sign in.',
       });
-      navigate('/login');
+      navigate(links.login);
     } catch (err: any) {
       const message = err.message || 'Failed to reset password. Please try again.';
       setError(message);
@@ -250,6 +253,7 @@ export default function ForgotPassword() {
                   <Input
                     id="email"
                     type="email"
+                    autoComplete="email"
                     placeholder="you@example.com"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
@@ -297,6 +301,7 @@ export default function ForgotPassword() {
                   <Input
                     id="newPassword"
                     type={showPassword ? 'text' : 'password'}
+                    autoComplete="new-password"
                     placeholder="••••••••"
                     value={newPassword}
                     onChange={(e) => setNewPassword(e.target.value)}
@@ -308,18 +313,19 @@ export default function ForgotPassword() {
                     type="button"
                     onClick={() => setShowPassword(!showPassword)}
                     className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                    aria-label={showPassword ? 'Hide password' : 'Show password'}
                     disabled={isLoading}
                   >
                     {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                   </button>
                 </div>
-                <p className="text-xs text-muted-foreground">Must be at least 8 characters</p>
+                <p className="text-xs text-muted-foreground">{PASSWORD_HINT}</p>
               </div>
 
               <Button
                 type="submit"
                 className="w-full"
-                disabled={isLoading || code.length !== 6 || newPassword.length < 8}
+                disabled={isLoading || code.length !== 6 || !newPassword}
               >
                 {isLoading ? (
                   <>
@@ -344,7 +350,7 @@ export default function ForgotPassword() {
 
           <div className="mt-6 text-center text-sm">
             <Link
-              to="/login"
+              to={links.login}
               className="inline-flex items-center gap-1 text-primary hover:underline font-medium"
             >
               <ArrowLeft className="h-3.5 w-3.5" />

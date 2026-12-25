@@ -21,6 +21,7 @@ import {
   type Achievement,
 } from '@/lib/communityAchievements';
 import { uploadFileToS3 } from '@/lib/s3Upload';
+import { confirmAction } from '@/lib/confirm';
 
 const emptyForm = { title: '', imageUrl: '', linkedInUrl: '' };
 
@@ -115,7 +116,7 @@ export default function AchievementsManagement() {
   };
 
   const handleDelete = async (id: string) => {
-    if (!confirm('Are you sure you want to delete this achievement?')) return;
+    if (!await confirmAction({ title: 'Delete this achievement?', description: "This can't be undone.", confirmLabel: 'Delete', destructive: true })) return;
     try {
       await deleteAchievement(id);
       toast.success('Achievement deleted');
@@ -127,7 +128,7 @@ export default function AchievementsManagement() {
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between gap-4">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h2 className="text-2xl font-bold tracking-tight flex items-center gap-2">
             <Trophy className="h-6 w-6 text-primary" />
@@ -152,7 +153,7 @@ export default function AchievementsManagement() {
           No achievements yet. Click <span className="font-medium">Add Achievement</span> to create the first one.
         </div>
       ) : (
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {items.map((item) => (
             <Card key={item.id} className="overflow-hidden flex flex-col">
               <div className="aspect-video bg-muted flex items-center justify-center overflow-hidden">
@@ -163,14 +164,14 @@ export default function AchievementsManagement() {
                 )}
               </div>
               <CardContent className="p-4 flex flex-col flex-1 gap-3">
-                <div className="flex-1">
+                <div className="flex-1 min-w-0">
                   <h3 className="font-semibold leading-tight line-clamp-2">{item.title}</h3>
                   {item.linkedInUrl && (
                     <a
                       href={item.linkedInUrl}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="mt-1 inline-flex items-center gap-1 text-xs text-[#0A66C2] hover:underline line-clamp-1"
+                      className="mt-1 flex items-center gap-1 text-xs text-[#0A66C2] hover:underline"
                     >
                       <ExternalLink className="h-3 w-3 shrink-0" />
                       <span className="truncate">{item.linkedInUrl}</span>
@@ -182,13 +183,14 @@ export default function AchievementsManagement() {
                     {item.createdAt ? `Added ${new Date(item.createdAt).toLocaleDateString()}` : ''}
                   </span>
                   <div className="flex gap-1">
-                    <Button variant="ghost" size="icon" onClick={() => handleEdit(item)}>
+                    <Button variant="ghost" size="icon" aria-label={`Edit ${item.title}`} onClick={() => handleEdit(item)}>
                       <Edit className="h-4 w-4" />
                     </Button>
                     <Button
                       variant="ghost"
                       size="icon"
                       className="text-destructive hover:text-destructive"
+                      aria-label={`Delete ${item.title}`}
                       onClick={() => handleDelete(item.id)}
                     >
                       <Trash2 className="h-4 w-4" />

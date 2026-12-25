@@ -193,6 +193,11 @@ const handleRequest = async (event) => {
 async function listGroups(event) {
   const queryParams = event.queryStringParameters || {};
   const level = queryParams.level;
+  // ?view=summary leaves out the messages, which are most of the response.
+  // GET /circles/{id} still has them.
+  const view = (groups) => (queryParams.view === 'summary'
+    ? groups.map(({ messages, ...group }) => ({ ...group, messageCount: (messages || []).length }))
+    : groups);
   
   if (level) {
     const result = await docClient.send(new QueryCommand({
@@ -202,11 +207,11 @@ async function listGroups(event) {
       ExpressionAttributeNames: { '#level': 'level' },
       ExpressionAttributeValues: { ':level': level }
     }));
-    return createResponse(200, { groups: result.Items || [] });
+    return createResponse(200, { groups: view(result.Items || []) });
   }
   
   const result = await docClient.send(new ScanCommand({ TableName: GROUPS_TABLE }));
-  return createResponse(200, { groups: result.Items || [] });
+  return createResponse(200, { groups: view(result.Items || []) });
 }
 
 async function getGroup(id) {

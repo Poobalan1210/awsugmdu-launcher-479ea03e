@@ -24,6 +24,7 @@ import { User as UserType } from '@/data/mockData';
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from '@/components/ui/command';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Check, ChevronDown } from 'lucide-react';
+import { confirmAction } from '@/lib/confirm';
 
 interface CirclesManagementProps {
   allUsers: UserType[];
@@ -363,7 +364,7 @@ function AgentConfigDialog({ group, onSuccess }: { group: Circle; onSuccess: () 
   };
 
   const detach = async () => {
-    if (!confirm('Remove the agent from this circle? It will stop posting.')) return;
+    if (!await confirmAction({ title: 'Remove the agent from this circle?', description: 'It stops posting.', confirmLabel: 'Remove', destructive: true })) return;
     setLoading(true);
     try {
       await updateCircle(group.id, { agentConfig: null });
@@ -518,7 +519,7 @@ export default function CirclesManagement({ allUsers }: CirclesManagementProps) 
   }, []);
 
   const handleDelete = async (id: string, name: string) => {
-    if (!confirm(`Are you sure you want to delete "${name}"?`)) return;
+    if (!await confirmAction({ title: `Delete "${name}"?`, description: "Its messages are deleted too. This can't be undone.", confirmLabel: 'Delete', destructive: true })) return;
     
     try {
       await deleteCircle(id);

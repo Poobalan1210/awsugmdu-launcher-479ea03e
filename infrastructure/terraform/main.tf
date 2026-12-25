@@ -667,6 +667,10 @@ resource "aws_api_gateway_rest_api" "api" {
   name        = "${var.project_name}-api"
   description = "API for AWS User Group Madurai"
 
+  # Compress responses over 1 KB for clients that accept it (every browser
+  # does). The JSON lists shrink to a fraction of their size.
+  minimum_compression_size = 1024
+
   endpoint_configuration {
     types = ["REGIONAL"]
   }
@@ -2252,6 +2256,7 @@ resource "aws_api_gateway_deployment" "api" {
   # Force new deployment when Lambda code changes
   triggers = {
     redeployment = sha1(jsonencode([
+      aws_api_gateway_rest_api.api.minimum_compression_size,
       aws_api_gateway_integration.users_id_delete_lambda.id,
       aws_lambda_function.users_crud.source_code_hash,
       aws_api_gateway_integration.meetups_id_delete_lambda.id,

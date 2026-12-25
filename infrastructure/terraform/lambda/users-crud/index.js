@@ -212,13 +212,64 @@ async function scanAll(params) {
   return items;
 }
 
+/** Same rule the site applies: verified, approved, or an older signup/Meetup award. */
+function isMeetupVerified(user) {
+  return !!user.meetupVerified
+    || user.meetupVerificationStatus === 'approved'
+    || (user.pointActivities || []).some((pa) =>
+      pa.type === 'signup' || pa.type === 'meetup_verification' ||
+      String(pa.reason || '').toLowerCase().includes('meetup'));
+}
+
+/**
+ * A member without their point and activity history. The history is most of the
+ * table's size and no list shows it; one member's is in GET /users/{userId}.
+ */
+function toSummary(user) {
+  const { pointActivities, activities, ...summary } = user;
+  return { ...summary, meetupVerified: isMeetupVerified(user) };
+}
+
+/** Members by points, highest first, with only what the leaderboard shows. */
+function toLeaderboard(users, limit) {
+  const ranked = users
+    .filter((u) => !u.hideFromLeaderboard)
+    .sort((a, b) => (b.points || 0) - (a.points || 0) || String(a.name).localeCompare(String(b.name)))
+    .map((u, index) => ({
+      userId: u.userId,
+      name: u.name,
+      avatar: u.avatar,
+      points: u.points || 0,
+      badgeCount: Array.isArray(u.badges) ? u.badges.length : 0,
+      rank: index + 1,
+    }));
+  return limit > 0 ? ranked.slice(0, limit) : ranked;
+}
+
+/**
+ * GET /users                             every field (contact details only for organisers)
+ * GET /users?view=summary                the same without point and activity history
+ * GET /users?view=leaderboard[&limit=N]  ranked, public leaderboard fields only
+ */
 async function getAllUsers(event) {
   try {
+    const { view, limit } = event.queryStringParameters || {};
     const items = await scanAll({ TableName: USERS_TABLE });
+
+    if (view === 'leaderboard') {
+      const users = toLeaderboard(items, Number.parseInt(limit, 10));
+      return {
+        statusCode: 200,
+        headers: corsHeaders,
+        body: JSON.stringify({ users, count: users.length }),
+      };
+    }
+
     // Organisers keep the full records — the admin members tab, meetup
     // verification and hackathon judging all need contact details.
     const full = await callerIsOrganiser(event);
-    const users = full ? items : items.map(redactUser);
+    const visible = view === 'summary' ? items.map(toSummary) : items;
+    const users = full ? visible : visible.map(redactUser);
 
     return {
       statusCode: 200,

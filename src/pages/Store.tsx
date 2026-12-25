@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import { Link } from 'react-router-dom';
 import { Header } from '@/components/layout/Header';
 import { Footer } from '@/components/layout/Footer';
 import { Card, CardContent } from '@/components/ui/card';
@@ -8,6 +9,7 @@ import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { ShoppingBag, Coins, Loader2, Gift } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
+import { useAuthLinks } from '@/hooks/useAuthLinks';
 import { CheckoutDialog } from '@/components/store/CheckoutDialog';
 import { usePrizeClaim } from '@/hooks/usePrizeClaim';
 import { prizeTierById } from '@/lib/campaign';
@@ -16,6 +18,7 @@ import { toast } from 'sonner';
 
 export default function Store() {
   const { user, refreshUser } = useAuth();
+  const links = useAuthLinks();
   const [storeItems, setStoreItems] = useState<StoreItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [selectedItem, setSelectedItem] = useState<StoreItem | null>(null);
@@ -215,13 +218,21 @@ export default function Store() {
                             >
                               Claim free
                             </Button>
+                          ) : !user ? (
+                            <Button size="sm" variant="outline" asChild>
+                              <Link to={links.login}>Log in to redeem</Link>
+                            </Button>
                           ) : (
                             <Button
                               size="sm"
-                              disabled={!user || !item.inStock || (user.redeemablePoints < item.points)}
+                              disabled={!item.inStock || user.redeemablePoints < item.points}
                               onClick={() => handleRedeemClick(item)}
                             >
-                              {!user ? 'Sign In' : user.redeemablePoints < item.points ? 'Not Enough Points' : 'Redeem'}
+                              {!item.inStock
+                                ? 'Out of stock'
+                                : user.redeemablePoints < item.points
+                                  ? `${(item.points - user.redeemablePoints).toLocaleString()} more points`
+                                  : 'Redeem'}
                             </Button>
                           )}
                         </div>

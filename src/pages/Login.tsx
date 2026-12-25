@@ -8,7 +8,9 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { InputOTP, InputOTPGroup, InputOTPSlot } from '@/components/ui/input-otp';
 import { useAuth } from '@/contexts/AuthContext';
 import { useToast } from '@/hooks/use-toast';
+import { useAuthLinks } from '@/hooks/useAuthLinks';
 import { UnconfirmedAccountError, messageOf } from '@/lib/authErrors';
+import { safeRedirectPath } from '@/lib/redirect';
 import logo from '@/assets/logo.png';
 
 type Stage = 'signIn' | 'confirmEmail';
@@ -23,9 +25,8 @@ export default function Login() {
   const [error, setError] = useState<string | null>(null);
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
-  const redirectTo = searchParams.get('redirect');
-  // Only allow same-origin relative redirects to avoid open-redirect issues.
-  const safeRedirect = redirectTo && redirectTo.startsWith('/') && !redirectTo.startsWith('//') ? redirectTo : null;
+  const safeRedirect = safeRedirectPath(searchParams.get('redirect'));
+  const links = useAuthLinks();
   const { signIn, confirmSignUp, resendConfirmationCode } = useAuth();
   const { toast } = useToast();
 
@@ -225,6 +226,7 @@ export default function Login() {
                     <Input
                       id="email"
                       type="email"
+                      autoComplete="email"
                       placeholder="you@example.com"
                       value={email}
                       onChange={(e) => setEmail(e.target.value)}
@@ -238,7 +240,7 @@ export default function Login() {
                 <div className="space-y-2">
                   <div className="flex items-center justify-between">
                     <Label htmlFor="password">Password</Label>
-                    <Link to="/forgot-password" className="text-sm text-primary hover:underline">
+                    <Link to={links.forgotPassword} className="text-sm text-primary hover:underline">
                       Forgot password?
                     </Link>
                   </div>
@@ -247,6 +249,7 @@ export default function Login() {
                     <Input
                       id="password"
                       type={showPassword ? 'text' : 'password'}
+                      autoComplete="current-password"
                       placeholder="••••••••"
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
@@ -258,6 +261,7 @@ export default function Login() {
                       type="button"
                       onClick={() => setShowPassword(!showPassword)}
                       className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                      aria-label={showPassword ? 'Hide password' : 'Show password'}
                       disabled={isLoading}
                     >
                       {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
@@ -280,7 +284,7 @@ export default function Login() {
               <div className="mt-6 text-center text-sm">
                 <span className="text-muted-foreground">Don't have an account? </span>
                 <Link
-                  to={redirectTo ? `/signup?redirect=${encodeURIComponent(redirectTo)}` : '/signup'}
+                  to={links.signup}
                   className="text-primary hover:underline font-medium"
                 >
                   Sign up

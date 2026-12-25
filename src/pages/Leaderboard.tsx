@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { Header } from '@/components/layout/Header';
 import { Footer } from '@/components/layout/Footer';
 import { motion } from 'framer-motion';
@@ -7,7 +8,9 @@ import { Card, CardContent, CardHeader } from '@/components/ui/card';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Input } from '@/components/ui/input';
 import { useQuery } from '@tanstack/react-query';
-import { getAllUsers } from '@/lib/userProfile';
+import { leaderboardQuery } from '@/lib/userProfile';
+import { Pager } from '@/components/common/Pager';
+import { Button } from '@/components/ui/button';
 import { profilePath } from '@/lib/profileSlug';
 import { Link } from 'react-router-dom';
 import { ShareButton } from '@/components/common/ShareButton';
@@ -40,27 +43,39 @@ const getRankStyle = (rank: number) => {
   }
 };
 
+const PAGE_SIZE = 50;
+
 const Leaderboard = () => {
   const [searchQuery, setSearchQuery] = useState('');
+  const [page, setPage] = useState(0);
   const { user: currentUser } = useAuth();
+  const myRowRef = useRef<HTMLDivElement>(null);
 
-  const { data: users = [], isLoading: loading } = useQuery({
-    queryKey: ['all-users'],
-    queryFn: getAllUsers,
-  });
-
-  const rankedUsers = Array.isArray(users)
-    ? users
-        .filter((user) => !user.hideFromLeaderboard)
-        .sort((a, b) => (b.points || 0) - (a.points || 0))
-        .map((user, index) => ({ ...user, rank: index + 1 }))
-    : [];
+  const { data: rankedUsers = [], isLoading: loading, isError, refetch } = useQuery(leaderboardQuery);
 
   // Search is name-only on purpose: emails are never exposed on the public
   // leaderboard, so matching on them would allow address enumeration.
   const filteredUsers = rankedUsers.filter(user =>
-    user.name?.toLowerCase().includes(searchQuery.toLowerCase())
+    user.name?.toLowerCase().includes(searchQuery.trim().toLowerCase())
   );
+  const visibleUsers = filteredUsers.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE);
+
+  const myIndex = rankedUsers.findIndex((user) => user.id === currentUser?.id);
+  const me = myIndex >= 0 ? rankedUsers[myIndex] : undefined;
+
+  const changePage = (next: number) => {
+    setPage(next);
+    window.scrollTo({ top: 0, behavior: 'instant' });
+  };
+
+  const showMyRow = () => {
+    // The row has to be on the page before it can be scrolled to.
+    flushSync(() => {
+      setSearchQuery('');
+      setPage(Math.floor(myIndex / PAGE_SIZE));
+    });
+    myRowRef.current?.scrollIntoView({ block: 'center', behavior: 'instant' });
+  };
 
   return (
     <div className="min-h-screen flex flex-col">
@@ -89,10 +104,26 @@ const Leaderboard = () => {
                 <Input
                   placeholder="Search by name..."
                   value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
+                  aria-label="Search by name"
+                  onChange={(e) => { setSearchQuery(e.target.value); setPage(0); }}
                   className="pl-10"
                 />
               </div>
+              {me && me.points > 0 && (
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-3">
+                  <p className="text-sm">
+                    You're <span className="font-semibold">#{me.rank}</span> with{' '}
+                    <span className="font-semibold">{me.points.toLocaleString()} points</span>
+                  </p>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={showMyRow}
+                  >
+                    Show me on the list
+                  </Button>
+                </div>
+              )}
             </CardHeader>
           </Card>
 
@@ -117,6 +148,13 @@ const Leaderboard = () => {
                 </div>
               </CardContent>
             </Card>
+          ) : isError ? (
+            <Card className="glass-card">
+              <CardContent className="p-8 text-center">
+                <p className="mb-4 text-muted-foreground">The leaderboard couldn't be loaded.</p>
+                <Button variant="outline" onClick={() => refetch()}>Try again</Button>
+              </CardContent>
+            </Card>
           ) : filteredUsers.length === 0 ? (
             <Card className="glass-card">
               <CardContent className="p-8 text-center">
@@ -129,14 +167,15 @@ const Leaderboard = () => {
             <Card className="glass-card">
               <CardContent className="p-4">
                 <div className="space-y-2">
-                  {filteredUsers.map((user) => (
+                  {visibleUsers.map((user) => (
                     <motion.div
                       key={user.id}
+                      ref={currentUser?.id === user.id ? myRowRef : undefined}
                       initial={{ opacity: 0, y: 10 }}
                       animate={{ opacity: 1, y: 0 }}
                       transition={{ duration: 0.3 }}
                     >
-                      <div className={`flex items-center gap-4 p-4 rounded-lg border transition-all ${getRankStyle(user.rank)}`}>
+                      <div className={`flex items-center gap-4 p-4 rounded-lg border transition-all ${getRankStyle(user.rank)} ${currentUser?.id === user.id ? 'ring-2 ring-primary' : ''}`}>
                         <div className="flex items-center justify-center w-10">
                           {getRankIcon(user.rank)}
                         </div>
@@ -147,9 +186,11 @@ const Leaderboard = () => {
                           </Avatar>
                           <div className="flex-1 min-w-0">
                             <p className="font-semibold text-lg truncate">{user.name}</p>
-                            <p className="text-xs text-muted-foreground mt-1">
-                              {user.badges?.length || 0} badges earned
-                            </p>
+                            {user.badgeCount > 0 && (
+                              <p className="text-xs text-muted-foreground mt-1">
+                                {user.badgeCount} {user.badgeCount === 1 ? 'badge' : 'badges'} earned
+                              </p>
+                            )}
                           </div>
                         </Link>
                         <div className="text-right">
@@ -167,6 +208,7 @@ const Leaderboard = () => {
                     </motion.div>
                   ))}
                 </div>
+                <Pager page={page} pageSize={PAGE_SIZE} total={filteredUsers.length} onPageChange={changePage} label="members" />
               </CardContent>
             </Card>
           )}

@@ -1,5 +1,5 @@
 import { useState, useMemo, useEffect } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { motion, Variants } from 'framer-motion';
 import { renderRichContent } from '@/lib/markdown';
 import { Header } from '@/components/layout/Header';
@@ -19,8 +19,10 @@ import { PostEventUploads } from '@/components/meetups/PostEventUploads';
 import { EventPhotoGallery } from '@/components/meetups/EventPhotoGallery';
 import { MeetupFeedbackForm } from '@/components/meetups/MeetupFeedbackForm';
 import { Meetup } from '@/data/mockData';
-import { format, parseISO, isPast } from 'date-fns';
-import { getMeetups, registerForMeetup, getMeetupParticipants, getMeetup, getActiveSpeakers } from '@/lib/meetups';
+import { format, parseISO } from 'date-fns';
+import { getMeetups, registerForMeetup, getMeetupParticipants, getMeetup, getActiveSpeakers, isEventOpen } from '@/lib/meetups';
+import { authHref } from '@/lib/redirect';
+import { NextEventNotice } from '@/components/common/NextEventNotice';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useAuth } from '@/contexts/AuthContext';
 import { toast } from 'sonner';
@@ -43,7 +45,6 @@ const cardVariants: Variants = {
 
 function MeetupCard({ meetup, onSelect }: { meetup: Meetup; onSelect: () => void }) {
   const eventDate = parseISO(meetup.date);
-  const isUpcoming = !isPast(eventDate);
   const spotsLeft = meetup.maxAttendees ? meetup.maxAttendees - meetup.attendees : null;
 
   // Get type badge info
@@ -144,9 +145,8 @@ function MeetupCard({ meetup, onSelect }: { meetup: Meetup; onSelect: () => void
 }
 
 function MeetupDetail({ meetup: initialMeetup, onBack }: { meetup: Meetup; onBack: () => void }) {
-  const eventDate = parseISO(initialMeetup.date);
-  const isUpcoming = !isPast(eventDate);
   const { user, isAuthenticated } = useAuth();
+  const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [isRegistering, setIsRegistering] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -165,6 +165,9 @@ function MeetupDetail({ meetup: initialMeetup, onBack }: { meetup: Meetup; onBac
     initialData: initialMeetup,
     staleTime: 0, // Always refetch
   });
+
+  const eventDate = parseISO(meetup.date);
+  const isUpcoming = isEventOpen(meetup);
 
   // Fetch participants for this meetup
   const { data: participants = [], isLoading: participantsLoading } = useQuery({
@@ -237,7 +240,7 @@ function MeetupDetail({ meetup: initialMeetup, onBack }: { meetup: Meetup; onBac
 
   const handleRegister = async () => {
     if (!isAuthenticated || !user) {
-      toast.error('Please log in to register for this meetup');
+      navigate(authHref('/login', `/meetups?id=${meetup.id}`));
       return;
     }
 
@@ -245,7 +248,7 @@ function MeetupDetail({ meetup: initialMeetup, onBack }: { meetup: Meetup; onBac
       toast.error('Verification required: Please verify your Meetup membership in your profile first.', {
         action: {
           label: 'Verify Now',
-          onClick: () => window.location.href = '/profile'
+          onClick: () => navigate('/profile')
         }
       });
       return;
@@ -256,6 +259,14 @@ function MeetupDetail({ meetup: initialMeetup, onBack }: { meetup: Meetup; onBac
       return;
     }
 
+    // Opened now, while the click still counts, because browsers block a tab
+    // opened after the request below. It is sent to Meetup once that succeeds.
+    const meetupTab = window.open('', '_blank');
+    if (meetupTab) meetupTab.opener = null;
+    const goToMeetup = () => {
+      if (meetupTab && !meetupTab.closed) meetupTab.location.href = meetup.meetupUrl!;
+    };
+
     setIsRegistering(true);
     try {
       // First, register in our system
@@ -264,20 +275,18 @@ function MeetupDetail({ meetup: initialMeetup, onBack }: { meetup: Meetup; onBac
       if (result.alreadyRegistered) {
         toast.info('You are already registered for this meetup');
         // Still redirect to meetup URL
-        window.open(meetup.meetupUrl, '_blank');
+        goToMeetup();
       } else {
-        toast.success('Successfully registered! Redirecting to Meetup.com...');
+        toast.success('Registered here. Now confirm your place on Meetup.');
         // Refresh meetup data and participants
         queryClient.invalidateQueries({ queryKey: ['meetup', meetup.id] });
         queryClient.invalidateQueries({ queryKey: ['meetups'] });
         queryClient.invalidateQueries({ queryKey: ['meetup-participants', meetup.id] });
 
-        // Redirect to meetup URL after registration
-        setTimeout(() => {
-          window.open(meetup.meetupUrl, '_blank');
-        }, 1500);
+        goToMeetup();
       }
     } catch (error) {
+      meetupTab?.close();
       console.error('Registration error:', error);
       toast.error(error instanceof Error ? error.message : 'Failed to register for meetup');
     } finally {
@@ -335,7 +344,7 @@ function MeetupDetail({ meetup: initialMeetup, onBack }: { meetup: Meetup; onBac
                 {meetup.endDate && (
                   <div className="flex items-center gap-2">
                     <Calendar className="h-4 w-4 text-primary" />
-                    {isPast(parseISO(meetup.endDate))
+                    {!isUpcoming
                       ? `Ended ${format(parseISO(meetup.endDate), 'MMMM d, yyyy')}`
                       : `Ends ${format(parseISO(meetup.endDate), 'MMMM d, yyyy')}`
                     }
@@ -345,6 +354,15 @@ function MeetupDetail({ meetup: initialMeetup, onBack }: { meetup: Meetup; onBac
 
               {/* Action Buttons - Different for upcoming vs past events and event type */}
               <div className="flex flex-wrap gap-4">
+                {/* Registering here doesn't reserve the place on Meetup itself. */}
+                {isUpcoming && isRegistered && !isAutoRegistered && meetup.meetupUrl && (
+                  <Button variant="outline" size="lg" asChild className="gap-2">
+                    <a href={meetup.meetupUrl} target="_blank" rel="noopener noreferrer">
+                      <ExternalLink className="h-4 w-4" />
+                      Open on Meetup
+                    </a>
+                  </Button>
+                )}
                 {meetup.type === 'in-person' ? (
                   // In-person events: only meetup links
                   <>
@@ -592,31 +610,28 @@ export default function Meetups() {
     staleTime: 60000, // Cache for 1 minute
   });
 
-  const [selectedMeetup, setSelectedMeetup] = useState<Meetup | null>(
-    meetupId ? allMeetups.find(m => m.id === meetupId) || null : null
-  );
+  // The address decides what is open, so shared links and the browser's back
+  // button both work.
+  const selectedMeetup = meetupId ? allMeetups.find(m => m.id === meetupId) : undefined;
 
-  // When arriving via a shared link (?id=...), select the matching meetup once
-  // the list has loaded. The useState initializer runs before the async query
-  // resolves, so allMeetups is empty on first render.
   useEffect(() => {
-    if (meetupId && !selectedMeetup) {
-      const match = allMeetups.find(m => m.id === meetupId);
-      if (match) setSelectedMeetup(match);
-    }
-  }, [meetupId, allMeetups, selectedMeetup]);
+    if (meetupId) window.scrollTo({ top: 0, behavior: 'instant' });
+  }, [meetupId]);
 
   // Filter meetups - only show published (upcoming/completed), not drafts
   const upcomingMeetups = allMeetups.filter(m => m.status === 'upcoming');
   const pastMeetups = allMeetups.filter(m => m.status === 'completed');
 
+  // Past events open first when nothing is coming up.
+  const [chosenTab, setChosenTab] = useState<string | null>(null);
+  const nothingUpcoming = !isLoading && upcomingMeetups.length === 0;
+  const activeTab = chosenTab ?? (nothingUpcoming && pastMeetups.length > 0 ? 'past' : 'upcoming');
+
   const handleSelectMeetup = (meetup: Meetup) => {
-    setSelectedMeetup(meetup);
     setSearchParams({ id: meetup.id });
   };
 
   const handleBack = () => {
-    setSelectedMeetup(null);
     setSearchParams({});
   };
 
@@ -625,8 +640,12 @@ export default function Meetups() {
       <Header />
 
       <main className="flex-1 container mx-auto px-4 py-8">
-        {selectedMeetup ? (
-          <MeetupDetail meetup={selectedMeetup} onBack={handleBack} />
+        {meetupId && isLoading ? (
+          <div className="flex justify-center py-24" role="status" aria-label="Loading event">
+            <Loader2 className="h-8 w-8 animate-spin text-primary" />
+          </div>
+        ) : selectedMeetup ? (
+          <MeetupDetail key={selectedMeetup.id} meetup={selectedMeetup} onBack={handleBack} />
         ) : (
           <>
             {/* Hero */}
@@ -645,7 +664,9 @@ export default function Meetups() {
               </p>
             </motion.div>
 
-            <Tabs defaultValue="upcoming" className="space-y-8">
+            {nothingUpcoming && <NextEventNotice className="mb-8" />}
+
+            <Tabs value={activeTab} onValueChange={setChosenTab} className="space-y-8">
               <TabsList className="grid w-full grid-cols-2 max-w-xs mx-auto">
                 <TabsTrigger value="upcoming" className="relative">
                   Upcoming
@@ -686,8 +707,9 @@ export default function Meetups() {
                       <Card className="glass-card">
                         <CardContent className="p-12 text-center">
                           <Calendar className="h-12 w-12 mx-auto mb-4 text-muted-foreground" />
-                          <h3 className="text-lg font-semibold mb-2">No Upcoming Events</h3>
-                          <p className="text-muted-foreground">Check back soon for new events!</p>
+                          <h3 className="text-lg font-semibold mb-2">No upcoming events</h3>
+                          <p className="text-muted-foreground mb-4">Meanwhile, see what we've been up to.</p>
+                          <Button variant="outline" onClick={() => setChosenTab('past')}>See past events</Button>
                         </CardContent>
                       </Card>
                     )}

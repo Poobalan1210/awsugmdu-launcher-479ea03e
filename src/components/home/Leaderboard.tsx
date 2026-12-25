@@ -1,12 +1,13 @@
 import { Link } from 'react-router-dom';
-import { motion, Variants } from 'framer-motion';
+import { motion, useInView, Variants } from 'framer-motion';
 import { Trophy, Medal, Award, TrendingUp, ArrowRight } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { profilePath } from '@/lib/profileSlug';
 import { Button } from '@/components/ui/button';
 import { useQuery } from '@tanstack/react-query';
-import { getAllUsers } from '@/lib/userProfile';
+import { getLeaderboard } from '@/lib/userProfile';
+import { useRef } from 'react';
 
 const getRankIcon = (rank: number) => {
   switch (rank) {
@@ -50,22 +51,18 @@ const itemVariants: Variants = {
 };
 
 export function Leaderboard() {
-  const { data: users = [], isLoading: loading } = useQuery({
-    queryKey: ['all-users'],
-    queryFn: getAllUsers,
+  // Far down the home page, so it loads only once someone scrolls near it.
+  const ref = useRef<HTMLDivElement>(null);
+  const nearby = useInView(ref, { once: true, margin: '400px' });
+  const { data: topUsers = [], isPending: loading } = useQuery({
+    queryKey: ['leaderboard', 'top-10'],
+    queryFn: () => getLeaderboard(10),
+    enabled: nearby,
   });
-
-  const topUsers = Array.isArray(users) 
-    ? users
-        .filter((user) => !user.hideFromLeaderboard) // Exclude users hidden by admins
-        .sort((a, b) => (b.points || 0) - (a.points || 0)) // Sort by points descending
-        .slice(0, 10) // Show top 10 users
-        .map((user, index) => ({ ...user, rank: index + 1 })) // Assign ranks based on position
-    : [];
 
   if (loading) {
     return (
-      <Card className="glass-card overflow-hidden">
+      <Card ref={ref} className="glass-card overflow-hidden">
         <CardHeader className="border-b border-border/50">
           <CardTitle className="flex items-center gap-2">
             <TrendingUp className="h-5 w-5 text-primary" />
@@ -123,7 +120,7 @@ export function Leaderboard() {
         <CardContent className="p-4">
           {topUsers.length === 0 ? (
             <div className="text-center py-8 text-muted-foreground">
-              <p>No users found. Start building your community!</p>
+              <p>The leaderboard isn't available right now.</p>
             </div>
           ) : (
             <motion.div
@@ -148,9 +145,11 @@ export function Leaderboard() {
                     </Avatar>
                     <div className="flex-1 min-w-0">
                       <p className="font-medium truncate">{user.name}</p>
-                      <p className="text-xs text-muted-foreground">
-                        {user.badges?.length || 0} badges earned
-                      </p>
+                      {user.badgeCount > 0 && (
+                        <p className="text-xs text-muted-foreground">
+                          {user.badgeCount} {user.badgeCount === 1 ? 'badge' : 'badges'} earned
+                        </p>
+                      )}
                     </div>
                     <div className="text-right">
                       <p className="font-bold text-primary">{(user.points || 0).toLocaleString()}</p>

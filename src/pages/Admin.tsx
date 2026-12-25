@@ -26,11 +26,11 @@ import {
   DropdownMenuSeparator,
 } from '@/components/ui/dropdown-menu';
 import { Plus, Calendar, Users, CheckCircle, XCircle, Clock, Rocket, ExternalLink, MessageSquare, Award, Link2, Copy, Mail, Edit, Trash2, Eye, FileText, User, Video, Upload, X, Check, ChevronDown, GraduationCap, Trophy, ListTodo, ClipboardCheck, Target, Shield, UserCog, Medal, ShoppingBag, Loader2, Cloud, Star, Code2, Sparkles, Image as ImageIcon, MoreHorizontal, Swords, RefreshCw, Megaphone } from 'lucide-react';
-import { mockMeetups, Sprint, User as UserType, predefinedTasks, getTaskById, communityRoles, mockUserRoles, CommunityRole, UserRoleAssignment, PointActivity, mockPointActivities, Meetup, MeetupType, Hackathon, mockBadges, Badge as BadgeType, BadgeCriteriaType, criteriaTypeLabels, BadgeCriteria, mockUsers } from '@/data/mockData';
-import { createMeetup, updateMeetup, publishMeetup, getMeetups, CreateMeetupData, UpdateMeetupData, deleteMeetup, endMeetup, inviteSpeaker, getActiveSpeakers, syncFromMeetup } from '@/lib/meetups';
+import { Sprint, User as UserType, predefinedTasks, getTaskById, communityRoles, CommunityRole, UserRoleAssignment, Meetup, MeetupType, Hackathon, mockBadges, Badge as BadgeType, BadgeCriteriaType, criteriaTypeLabels, BadgeCriteria } from '@/data/mockData';
+import { createMeetup, updateMeetup, publishMeetup, getMeetups, CreateMeetupData, UpdateMeetupData, deleteMeetup, endMeetup, inviteSpeaker, getActiveSpeakers, isEventOpen, syncFromMeetup } from '@/lib/meetups';
 import { getSpotlightSubmissions, reviewSpotlight, deleteSpotlight } from '@/lib/spotlight';
 import { SpotlightSubmission } from '@/data/mockData';
-import { getSprints } from '@/lib/sprints';
+import { getSprints, getSprintSummaries, type SprintSummary } from '@/lib/sprints';
 import { uploadFileToS3 } from '@/lib/s3Upload';
 import { getAllUsers } from '@/lib/userProfile';
 import { callApi } from '@/lib/api';
@@ -66,6 +66,13 @@ import type { MeetupFeedback } from '@/data/mockData';
 import { normalizeUrl } from '@/lib/utils';
 import { parseCsv } from '@/lib/csv';
 import BuilderCenterTab from '@/components/admin/tabs/BuilderCenterTab';
+import { AccessDenied } from '@/components/common/AccessDenied';
+import { LoadFailed } from '@/components/common/LoadFailed';
+import { Pager } from '@/components/common/Pager';
+import { BadgeCandidates } from '@/components/admin/BadgeCandidates';
+import { getAccess } from '@/lib/access';
+import { badgeRule } from '@/lib/badgeRules';
+import { confirmAction } from '@/lib/confirm';
 
 // Mark Attendance Dialog
 function MarkAttendanceDialog({
@@ -448,7 +455,7 @@ function CreateMeetupDialog({ onSuccess, allUsers = [] }: { onSuccess?: () => vo
   const [loading, setLoading] = useState(false);
   const [uploadingImage, setUploadingImage] = useState(false);
   const fileInputRef = React.useRef<HTMLInputElement>(null);
-  const [sprints, setSprints] = useState<Sprint[]>([]);
+  const [sprints, setSprints] = useState<SprintSummary[]>([]);
   const [certificationGroups, setCertificationGroups] = useState<Circle[]>([]);
   const [colleges, setColleges] = useState<College[]>([]);
   const [cloudClubs, setCloudClubs] = useState<any[]>([]);
@@ -502,7 +509,7 @@ function CreateMeetupDialog({ onSuccess, allUsers = [] }: { onSuccess?: () => vo
 
   const loadSprints = async () => {
     try {
-      const allSprints = await getSprints();
+      const allSprints = await getSprintSummaries();
       setSprints(allSprints);
     } catch (error) {
       console.error('Error loading sprints:', error);
@@ -1175,7 +1182,7 @@ function EditMeetupDialog({
   const [loading, setLoading] = useState(false);
   const [uploadingImage, setUploadingImage] = useState(false);
   const fileInputRef = React.useRef<HTMLInputElement>(null);
-  const [sprints, setSprints] = useState<Sprint[]>([]);
+  const [sprints, setSprints] = useState<SprintSummary[]>([]);
   const [certificationGroups, setCertificationGroups] = useState<Circle[]>([]);
   const [colleges, setColleges] = useState<College[]>([]);
   const [cloudClubs, setCloudClubs] = useState<any[]>([]);
@@ -1221,7 +1228,7 @@ function EditMeetupDialog({
     if (!open) return;
     (async () => {
       try {
-        const allSprints = await getSprints();
+        const allSprints = await getSprintSummaries();
         setSprints(allSprints);
       } catch (error) {
         console.error('Error loading sprints:', error);
@@ -2425,7 +2432,7 @@ function MeetupRowActions({
   const showFeedback = isUpcoming || isCompleted;
 
   return (
-    <div className="flex items-center gap-2">
+    <div className="flex flex-wrap items-center gap-2">
       {/* Primary lifecycle action */}
       {isDraft && (
         <Button
@@ -2706,17 +2713,18 @@ function SyncFromMeetupDialog({ onDone }: { onDone: () => void }) {
 function MeetupsManagementTab({ allUsers = [] }: { allUsers?: UserType[] }) {
   const [meetups, setMeetups] = useState<Meetup[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [filterStatus, setFilterStatus] = useState<'all' | 'draft' | 'upcoming' | 'completed'>('all');
   const loadMeetups = async () => {
     try {
       setLoading(true);
       const allMeetups = await getMeetups();
       setMeetups(allMeetups);
+      setLoadFailed(false);
     } catch (error) {
       console.error('Error loading meetups:', error);
       toast.error('Failed to load meetups');
-      // Fallback to mock data
-      setMeetups(mockMeetups);
+      setLoadFailed(true);
     } finally {
       setLoading(false);
     }
@@ -2738,7 +2746,7 @@ function MeetupsManagementTab({ allUsers = [] }: { allUsers?: UserType[] }) {
   };
 
   const handleDelete = async (meetup: Meetup) => {
-    if (!confirm(`Are you sure you want to delete "${meetup.title}"? This action cannot be undone.`)) {
+    if (!await confirmAction({ title: `Delete "${meetup.title}"?`, description: "This can't be undone.", confirmLabel: 'Delete', destructive: true })) {
       return;
     }
 
@@ -2799,7 +2807,7 @@ function MeetupsManagementTab({ allUsers = [] }: { allUsers?: UserType[] }) {
       </div>
 
       {/* Filter */}
-      <div className="flex gap-2">
+      <div className="flex flex-wrap gap-2">
         <Button
           variant={filterStatus === 'all' ? 'default' : 'outline'}
           size="sm"
@@ -2837,6 +2845,8 @@ function MeetupsManagementTab({ allUsers = [] }: { allUsers?: UserType[] }) {
             <p className="text-muted-foreground">Loading meetups...</p>
           </CardContent>
         </Card>
+      ) : loadFailed ? (
+        <LoadFailed what="The meetups" onRetry={loadMeetups} />
       ) : filteredMeetups.length === 0 ? (
         <Card className="glass-card">
           <CardContent className="p-12 text-center">
@@ -2896,7 +2906,7 @@ function MeetupsManagementTab({ allUsers = [] }: { allUsers?: UserType[] }) {
                       {meetup.endDate && (
                         <span className="flex items-center gap-1 text-amber-600">
                           <Clock className="h-4 w-4" />
-                          {new Date(meetup.endDate) < new Date()
+                          {!isEventOpen(meetup)
                             ? `Ended ${format(parseISO(meetup.endDate), 'MMM d, yyyy')}`
                             : `Ends ${format(parseISO(meetup.endDate), 'MMM d, yyyy')}`
                           }
@@ -2978,7 +2988,7 @@ function CreateTaskDialog({ task, onClose, onSuccess }: { task?: CollegeTask; on
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>
         {task ? (
-          <Button variant="ghost" size="sm" className="gap-1">
+          <Button variant="ghost" size="sm" className="gap-1" aria-label={`Edit ${task.title}`}>
             <Edit className="h-4 w-4" />
           </Button>
         ) : (
@@ -4210,7 +4220,7 @@ function CollegeManagementCard({ college, onDelete, onUpdate, allUsers }: {
       <Card className="glass-card overflow-hidden">
         <CardContent className="p-4">
           {/* Header */}
-          <div className="flex items-center gap-4 mb-4">
+          <div className="flex items-center gap-4 mb-4 flex-wrap">
             {college.logo ? (
               <img
                 src={college.logo}
@@ -4244,13 +4254,14 @@ function CollegeManagementCard({ college, onDelete, onUpdate, allUsers }: {
                 </span>
               </div>
             </div>
-            <div className="flex gap-2">
+            <div className="flex flex-wrap gap-2">
               <AssignTasksDialog college={college} onSuccess={onUpdate} />
               <AwardPointsDialog college={college} onSuccess={onUpdate} />
               <ChangeLeadDialog college={college} allUsers={allUsers} onSuccess={onUpdate} />
               <Button
                 variant="ghost"
                 size="sm"
+                aria-label={`Delete ${college.name}`}
                 onClick={onDelete}
                 className="text-destructive hover:text-destructive"
               >
@@ -4259,6 +4270,8 @@ function CollegeManagementCard({ college, onDelete, onUpdate, allUsers }: {
               <Button
                 variant="ghost"
                 size="sm"
+                aria-label={`${expanded ? 'Hide' : 'Show'} details of ${college.name}`}
+                aria-expanded={expanded}
                 onClick={() => setExpanded(!expanded)}
               >
                 <ChevronDown className={`h-4 w-4 transition-transform ${expanded ? 'rotate-180' : ''}`} />
@@ -4420,7 +4433,7 @@ function CollegeChampsTab() {
       setAllUsers(fetchedUsers);
     } catch (error) {
       console.error('Error fetching users:', error);
-      setAllUsers(mockUsers);
+      toast.error("The member list couldn't be loaded. Refresh the page to try again.");
     } finally {
       setLoadingUsers(false);
     }
@@ -4455,7 +4468,7 @@ function CollegeChampsTab() {
   };
 
   const handleDeleteCollege = async (collegeId: string, collegeName: string) => {
-    if (!confirm(`Are you sure you want to delete ${collegeName}? This action cannot be undone.`)) {
+    if (!await confirmAction({ title: `Delete ${collegeName}?`, description: "This can't be undone.", confirmLabel: 'Delete', destructive: true })) {
       return;
     }
 
@@ -4471,7 +4484,7 @@ function CollegeChampsTab() {
   };
 
   const handleDeleteTask = async (taskId: string, taskTitle: string) => {
-    if (!confirm(`Are you sure you want to delete "${taskTitle}"? This action cannot be undone.`)) {
+    if (!await confirmAction({ title: `Delete "${taskTitle}"?`, description: "This can't be undone.", confirmLabel: 'Delete', destructive: true })) {
       return;
     }
 
@@ -4587,6 +4600,7 @@ function CollegeChampsTab() {
                       variant="ghost"
                       size="sm"
                       className="text-destructive hover:text-destructive"
+                      aria-label={`Delete ${task.title}`}
                       onClick={() => handleDeleteTask(task.id, task.title)}
                     >
                       <Trash2 className="h-4 w-4" />
@@ -4709,7 +4723,7 @@ function CreateCloudClubTaskDialog({ task, onClose, onSuccess }: { task?: any; o
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>
         {task ? (
-          <Button variant="ghost" size="sm" className="gap-1">
+          <Button variant="ghost" size="sm" className="gap-1" aria-label={`Edit ${task.title}`}>
             <Edit className="h-4 w-4" />
           </Button>
         ) : (
@@ -5081,13 +5095,14 @@ function CloudClubManagementCard({ club, onDelete, onUpdate, allUsers, allTasks 
                 </span>
               </div>
             </div>
-            <div className="flex gap-2 flex-wrap justify-end shrink-0">
+            <div className="flex gap-2 flex-wrap md:justify-end md:shrink-0">
               <AssignCloudClubTasksDialog club={club} onSuccess={onUpdate} />
               <AwardCloudClubPointsDialog club={club} onSuccess={onUpdate} />
               <ChangeCloudClubLeadDialog club={club} allUsers={allUsers} onSuccess={onUpdate} />
               <Button
                 variant="ghost"
                 size="sm"
+                aria-label={`Delete ${club.name}`}
                 onClick={onDelete}
                 className="text-destructive hover:text-destructive"
               >
@@ -5096,6 +5111,8 @@ function CloudClubManagementCard({ club, onDelete, onUpdate, allUsers, allTasks 
               <Button
                 variant="ghost"
                 size="sm"
+                aria-label={`${expanded ? 'Hide' : 'Show'} details of ${club.name}`}
+                aria-expanded={expanded}
                 onClick={() => setExpanded(!expanded)}
               >
                 <ChevronDown className={`h-4 w-4 transition-transform ${expanded ? 'rotate-180' : ''}`} />
@@ -5252,7 +5269,7 @@ function CloudClubsTab() {
       setAllUsers(fetchedUsers);
     } catch (error) {
       console.error('Error fetching users:', error);
-      setAllUsers(mockUsers);
+      toast.error("The member list couldn't be loaded. Refresh the page to try again.");
     } finally {
       setLoadingUsers(false);
     }
@@ -5287,7 +5304,7 @@ function CloudClubsTab() {
   };
 
   const handleDeleteClub = async (clubId: string, clubName: string) => {
-    if (!confirm(`Are you sure you want to delete ${clubName}? This action cannot be undone.`)) {
+    if (!await confirmAction({ title: `Delete ${clubName}?`, description: "This can't be undone.", confirmLabel: 'Delete', destructive: true })) {
       return;
     }
 
@@ -5303,7 +5320,7 @@ function CloudClubsTab() {
   };
 
   const handleDeleteTask = async (taskId: string, taskTitle: string) => {
-    if (!confirm(`Are you sure you want to delete "${taskTitle}"? This action cannot be undone.`)) {
+    if (!await confirmAction({ title: `Delete "${taskTitle}"?`, description: "This can't be undone.", confirmLabel: 'Delete', destructive: true })) {
       return;
     }
 
@@ -5419,6 +5436,7 @@ function CloudClubsTab() {
                       variant="ghost"
                       size="sm"
                       className="text-destructive hover:text-destructive"
+                      aria-label={`Delete ${task.title}`}
                       onClick={() => handleDeleteTask(task.id, task.title)}
                     >
                       <Trash2 className="h-4 w-4" />
@@ -5769,22 +5787,22 @@ function AwardCloudClubPointsDialog({ club, onSuccess }: { club: any; onSuccess:
 }
 
 // Members Tab Component with integrated role management and points awarding
+const MEMBERS_PAGE_SIZE = 50;
+
 function MembersTab({ allUsers, onRefresh }: { allUsers: UserType[]; onRefresh?: () => void }) {
   const { user: authUser, refreshUser } = useAuth();
-  const [userRoles, setUserRoles] = useState<UserRoleAssignment[]>(mockUserRoles);
-  const [pointActivities, setPointActivities] = useState<PointActivity[]>(mockPointActivities);
-  const [userPoints, setUserPoints] = useState<Record<string, number>>(
-    () => allUsers.reduce((acc, u) => ({ ...acc, [u.id]: u.points }), {})
-  );
+  const [userRoles, setUserRoles] = useState<UserRoleAssignment[]>([]);
+  // New totals for members awarded points here, until the list reloads.
+  const [userPoints, setUserPoints] = useState<Record<string, number>>({});
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedUser, setSelectedUser] = useState<UserType | null>(null);
   const [isDialogOpen, setIsDialogOpen] = useState(false);
   const [isAwardDialogOpen, setIsAwardDialogOpen] = useState(false);
   const [awardForm, setAwardForm] = useState({ points: '', reason: '' });
-  // Tracks leaderboard visibility per user (true = hidden from leaderboard)
-  const [hiddenFromLeaderboard, setHiddenFromLeaderboard] = useState<Record<string, boolean>>(
-    () => allUsers.reduce((acc, u) => ({ ...acc, [u.id]: !!u.hideFromLeaderboard }), {})
-  );
+  // Changes made here, on top of what the member list says.
+  const [hiddenFromLeaderboard, setHiddenFromLeaderboard] = useState<Record<string, boolean>>({});
+  const isHidden = (user: UserType) => hiddenFromLeaderboard[user.id] ?? !!user.hideFromLeaderboard;
+  const [page, setPage] = useState(0);
   const [updatingVisibility, setUpdatingVisibility] = useState<string | null>(null);
 
   // Load roles from API on mount
@@ -5796,16 +5814,17 @@ function MembersTab({ allUsers, onRefresh }: { allUsers: UserType[]; onRefresh?:
         setUserRoles(roles);
       } catch (error) {
         console.error('Error loading roles:', error);
-        // Keep using mock data as fallback
+        toast.error("Roles couldn't be loaded, so members' roles aren't shown. Refresh to try again.");
       }
     };
     loadRoles();
   }, []);
 
+  const query = searchQuery.trim().toLowerCase();
   const filteredUsers = allUsers.filter(user =>
-    user.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-    user.email.toLowerCase().includes(searchQuery.toLowerCase())
+    user.name?.toLowerCase().includes(query) || user.email?.toLowerCase().includes(query)
   );
+  const visibleUsers = filteredUsers.slice(page * MEMBERS_PAGE_SIZE, (page + 1) * MEMBERS_PAGE_SIZE);
 
   const getUserRoles = (userId: string): CommunityRole[] => {
     return userRoles.filter(ur => ur.userId === userId).map(ur => ur.role);
@@ -5857,7 +5876,7 @@ function MembersTab({ allUsers, onRefresh }: { allUsers: UserType[]; onRefresh?:
     }
 
     try {
-      const result = await callApi('/users/points/award', {
+      await callApi('/users/points/award', {
         method: 'POST',
         body: JSON.stringify({
           userId: selectedUser.id,
@@ -5868,20 +5887,9 @@ function MembersTab({ allUsers, onRefresh }: { allUsers: UserType[]; onRefresh?:
         }),
       });
 
-      const newActivity: PointActivity = {
-        id: result.activity?.id || `pa-${Date.now()}`,
-        userId: selectedUser.id,
-        points: pointsNum,
-        reason: awardForm.reason,
-        type: 'adhoc',
-        awardedBy: authUser?.id || '',
-        awardedAt: new Date().toISOString().split('T')[0]
-      };
-
-      setPointActivities(prev => [...prev, newActivity]);
       setUserPoints(prev => ({
         ...prev,
-        [selectedUser.id]: (prev[selectedUser.id] || 0) + pointsNum
+        [selectedUser.id]: (prev[selectedUser.id] ?? selectedUser.points ?? 0) + pointsNum
       }));
 
       toast.success(`Awarded ${pointsNum} points to ${selectedUser.name}`);
@@ -5931,8 +5939,9 @@ function MembersTab({ allUsers, onRefresh }: { allUsers: UserType[]; onRefresh?:
             </div>
             <Input
               placeholder="Search members..."
+              aria-label="Search members by name or email"
               value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
+              onChange={(e) => { setSearchQuery(e.target.value); setPage(0); }}
               className="max-w-xs"
             />
           </div>
@@ -5950,9 +5959,9 @@ function MembersTab({ allUsers, onRefresh }: { allUsers: UserType[]; onRefresh?:
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {filteredUsers.map(user => {
+                {visibleUsers.map(user => {
                   const roles = getUserRoles(user.id);
-                  const currentPoints = userPoints[user.id] || user.points;
+                  const currentPoints = userPoints[user.id] ?? user.points ?? 0;
                   return (
                     <TableRow key={user.id} className="cursor-pointer hover:bg-muted/50">
                       <TableCell>
@@ -5964,7 +5973,7 @@ function MembersTab({ allUsers, onRefresh }: { allUsers: UserType[]; onRefresh?:
                           <div>
                             <p className="font-medium">{user.name}</p>
                             <p className="text-xs text-muted-foreground">{user.designation}</p>
-                            {hiddenFromLeaderboard[user.id] && (
+                            {isHidden(user) && (
                               <Badge variant="outline" className="mt-1 gap-1 text-[10px] py-0 h-4 text-muted-foreground border-muted-foreground/30">
                                 <Eye className="h-2.5 w-2.5" />
                                 Hidden from leaderboard
@@ -6030,7 +6039,7 @@ function MembersTab({ allUsers, onRefresh }: { allUsers: UserType[]; onRefresh?:
                                 <div className="text-right">
                                   <div className="flex items-center gap-1 justify-end">
                                     <Trophy className="h-5 w-5 text-amber-500" />
-                                    <span className="text-xl font-bold">{userPoints[user.id] || user.points}</span>
+                                    <span className="text-xl font-bold">{userPoints[user.id] ?? user.points ?? 0}</span>
                                   </div>
                                   <p className="text-xs text-muted-foreground">points</p>
                                 </div>
@@ -6095,13 +6104,13 @@ function MembersTab({ allUsers, onRefresh }: { allUsers: UserType[]; onRefresh?:
                                   <div>
                                     <p className="text-sm font-medium">Show on leaderboard</p>
                                     <p className="text-xs text-muted-foreground">
-                                      {hiddenFromLeaderboard[user.id]
+                                      {isHidden(user)
                                         ? 'This member is hidden from the public leaderboard'
                                         : 'This member appears on the public leaderboard'}
                                     </p>
                                   </div>
                                   <Switch
-                                    checked={!hiddenFromLeaderboard[user.id]}
+                                    checked={!isHidden(user)}
                                     disabled={updatingVisibility === user.id}
                                     onCheckedChange={(checked) => handleToggleLeaderboardVisibility(user.id, !checked)}
                                   />
@@ -6162,10 +6171,14 @@ function MembersTab({ allUsers, onRefresh }: { allUsers: UserType[]; onRefresh?:
 
                               {/* Additional Actions */}
                               <div className="flex gap-2 pt-2 border-t">
-                                <Button variant="outline" size="sm" className="gap-1 flex-1">
-                                  <Mail className="h-4 w-4" />
-                                  Send Email
-                                </Button>
+                                {user.email && (
+                                  <Button variant="outline" size="sm" className="gap-1 flex-1" asChild>
+                                    <a href={`mailto:${user.email}`}>
+                                      <Mail className="h-4 w-4" />
+                                      Send Email
+                                    </a>
+                                  </Button>
+                                )}
                                 <Dialog open={isAwardDialogOpen} onOpenChange={setIsAwardDialogOpen}>
                                   <DialogTrigger asChild>
                                     <Button size="sm" className="gap-1 flex-1">
@@ -6222,6 +6235,10 @@ function MembersTab({ allUsers, onRefresh }: { allUsers: UserType[]; onRefresh?:
               </TableBody>
             </Table>
           </div>
+          {filteredUsers.length === 0 && (
+            <p className="py-8 text-center text-muted-foreground">No members match your search.</p>
+          )}
+          <Pager page={page} pageSize={MEMBERS_PAGE_SIZE} total={filteredUsers.length} onPageChange={setPage} label="members" />
         </CardContent>
       </Card>
     </div>
@@ -6229,7 +6246,7 @@ function MembersTab({ allUsers, onRefresh }: { allUsers: UserType[]; onRefresh?:
 }
 
 // Badge Management Tab Component
-function BadgesTab({ allUsers }: { allUsers: UserType[] }) {
+function BadgesTab({ allUsers, sprints, meetups }: { allUsers: UserType[]; sprints: Sprint[]; meetups: Meetup[] }) {
   const { user: authUser, refreshUser } = useAuth();
 
   const [badges, setBadges] = useState<BadgeType[]>(mockBadges);
@@ -6292,11 +6309,11 @@ function BadgesTab({ allUsers }: { allUsers: UserType[] }) {
   };
 
   const getUsersWithBadge = (badgeId: string) => {
-    return allUsers.filter(user => user.badges.some(b => b.id === badgeId));
+    return allUsers.filter(user => user.badges?.some(b => b.id === badgeId));
   };
 
   const getUsersWithoutBadge = (badgeId: string) => {
-    return allUsers.filter(user => !user.badges.some(b => b.id === badgeId));
+    return allUsers.filter(user => !user.badges?.some(b => b.id === badgeId));
   };
 
   const handleAwardBadge = async () => {
@@ -6312,23 +6329,10 @@ function BadgesTab({ allUsers }: { allUsers: UserType[] }) {
 
     setAwarding(true);
     try {
-      const { awardBadge } = await import('@/lib/badges');
-      const result = await awardBadge(selectedBadge.id, selectedUserId, awardReason.trim() || undefined);
-      if (!user.badges.some(b => b.id === selectedBadge.id)) user.badges.push(result.badge);
-      setHoldersVersion(v => v + 1);
-
-      if (result.emailed) {
-        toast.success(`Awarded "${selectedBadge.name}" to ${user.name}`, { description: 'They have been emailed.' });
-      } else {
-        toast.warning(`Awarded "${selectedBadge.name}" to ${user.name}`, { description: 'The award is saved, but the email could not be sent.' });
-      }
+      await award(selectedBadge, user, awardReason.trim() || undefined);
       setSelectedUserId('');
       setAwardReason('');
       setIsAwardDialogOpen(false);
-
-      if (authUser?.id === selectedUserId) {
-        await refreshUser();
-      }
     } catch (error) {
       console.error('Error awarding badge:', error);
       toast.error(error instanceof Error ? error.message : 'Failed to award badge. Please try again.');
@@ -6337,8 +6341,37 @@ function BadgesTab({ allUsers }: { allUsers: UserType[] }) {
     }
   };
 
+  const award = async (badge: BadgeType, user: UserType, reason?: string) => {
+    const { awardBadge } = await import('@/lib/badges');
+    const result = await awardBadge(badge.id, user.id, reason);
+    user.badges ??= [];
+    if (!user.badges.some(b => b.id === badge.id)) user.badges.push(result.badge);
+    setHoldersVersion(v => v + 1);
+
+    if (result.emailed) {
+      toast.success(`Awarded "${badge.name}" to ${user.name}`, { description: 'They have been emailed.' });
+    } else {
+      toast.warning(`Awarded "${badge.name}" to ${user.name}`, { description: 'The award is saved, but the email could not be sent.' });
+    }
+    if (authUser?.id === user.id) await refreshUser();
+  };
+
+  const handleAwardCandidate = async (badge: BadgeType, user: UserType) => {
+    const confirmed = await confirmAction({
+      title: `Award "${badge.name}" to ${user.name}?`,
+      description: 'It goes on their profile and they get an email about it.',
+      confirmLabel: 'Award',
+    });
+    if (!confirmed) return;
+    try {
+      await award(badge, user);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Failed to award badge. Please try again.');
+    }
+  };
+
   const handleRevokeBadge = async (badge: BadgeType, user: UserType) => {
-    if (!confirm(`Revoke "${badge.name}" from ${user.name}? Their badge stops verifying and leaves their profile.`)) return;
+    if (!await confirmAction({ title: `Revoke "${badge.name}" from ${user.name}?`, description: 'Their badge stops verifying and leaves their profile.', confirmLabel: 'Revoke', destructive: true })) return;
     try {
       const { revokeBadge } = await import('@/lib/badges');
       await revokeBadge(badge.id, user.id);
@@ -6390,6 +6423,7 @@ function BadgesTab({ allUsers }: { allUsers: UserType[] }) {
       toast.error('Cannot delete a built-in badge.');
       return;
     }
+    if (!await confirmAction({ title: 'Delete this badge?', description: "This can't be undone.", confirmLabel: 'Delete', destructive: true })) return;
     try {
       const { deleteBadge } = await import('@/lib/badges');
       await deleteBadge(badgeId);
@@ -6623,7 +6657,7 @@ function BadgesTab({ allUsers }: { allUsers: UserType[] }) {
         <Card className="glass-card">
           <CardContent className="p-4 text-center">
             <div className="text-3xl font-bold text-purple-500">
-              {badges.filter(b => b.criteria.type === 'manual').length}
+              {badges.filter(b => !badgeRule(b)).length}
             </div>
             <p className="text-sm text-muted-foreground">Manual</p>
           </CardContent>
@@ -6631,9 +6665,9 @@ function BadgesTab({ allUsers }: { allUsers: UserType[] }) {
         <Card className="glass-card">
           <CardContent className="p-4 text-center">
             <div className="text-3xl font-bold text-blue-500">
-              {badges.filter(b => b.criteria.type !== 'manual').length}
+              {badges.filter(b => badgeRule(b)).length}
             </div>
-            <p className="text-sm text-muted-foreground">Auto-Award</p>
+            <p className="text-sm text-muted-foreground">Rule-based</p>
           </CardContent>
         </Card>
         <Card className="glass-card">
@@ -6645,6 +6679,10 @@ function BadgesTab({ allUsers }: { allUsers: UserType[] }) {
           </CardContent>
         </Card>
       </div>
+
+      {!badgesLoading && (
+        <BadgeCandidates badges={badges} users={allUsers} sprints={sprints} meetups={meetups} onAward={handleAwardCandidate} />
+      )}
 
       {/* Badges Grid */}
       <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
@@ -6663,7 +6701,7 @@ function BadgesTab({ allUsers }: { allUsers: UserType[] }) {
                     <div className="flex items-center gap-2 mb-1">
                       <h3 className="font-semibold truncate">{badge.name}</h3>
                       <Badge className={getCriteriaColor(badge.criteria.type)}>
-                        {badge.criteria.type === 'manual' ? 'Manual' : 'Auto'}
+                        {badgeRule(badge) ? 'Rule' : 'Manual'}
                       </Badge>
                     </div>
                     <p className="text-xs text-muted-foreground mb-1 italic">
@@ -6797,7 +6835,7 @@ function BadgesTab({ allUsers }: { allUsers: UserType[] }) {
                         size="sm"
                         className="text-destructive border-destructive/30 hover:bg-destructive/10 px-2"
                         onClick={() => handleDeleteBadge(badge.id)}
-                        aria-label="Delete badge"
+                        aria-label={`Delete ${badge.name}`}
                       >
                         <Trash2 className="h-4 w-4" />
                       </Button>
@@ -6876,7 +6914,7 @@ function SpotlightManagementTab({
   };
 
   const handleDelete = async (id: string) => {
-    if (!confirm('Are you sure you want to delete this spotlight submission?')) return;
+    if (!await confirmAction({ title: 'Delete this spotlight submission?', description: "This can't be undone.", confirmLabel: 'Delete', destructive: true })) return;
     try {
       await deleteSpotlight(id);
       toast.success('Spotlight deleted');
@@ -7124,36 +7162,90 @@ function SpotlightManagementTab({
   );
 }
 
+type AdminAccess = ReturnType<typeof getAccess>;
+
+interface AdminGroup {
+  label: string;
+  tabs: {
+    value: string;
+    label: string;
+    icon: typeof Rocket;
+    /** Who can open it. Left out: organisers only. */
+    canOpen?: (access: AdminAccess) => boolean;
+  }[];
+}
+
+const ADMIN_GROUPS: AdminGroup[] = [
+  {
+    label: 'Events',
+    tabs: [
+      { value: 'sprints', label: 'Sprints', icon: Rocket, canOpen: (a) => a.isAdmin || a.isSpeaker },
+      { value: 'meetups', label: 'Meetups', icon: Calendar },
+      { value: 'hackathons', label: 'Hackathons', icon: Swords, canOpen: (a) => a.isAdmin || a.isJudge },
+      { value: 'aws-events', label: 'AWS Events', icon: Award },
+      { value: 'kiro-university', label: 'Kiro University', icon: Code2 },
+    ],
+  },
+  {
+    label: 'People',
+    tabs: [
+      { value: 'members', label: 'Members', icon: Users },
+      { value: 'college-champs', label: 'College Champs', icon: GraduationCap },
+      { value: 'cloud-clubs', label: 'Cloud Clubs', icon: Cloud },
+      { value: 'certifications', label: 'Circles', icon: MessageSquare },
+    ],
+  },
+  {
+    label: 'Rewards',
+    tabs: [
+      { value: 'badges', label: 'Badges', icon: Medal },
+      { value: 'store', label: 'Store', icon: ShoppingBag },
+      { value: 'achievements', label: 'Achievements', icon: Trophy },
+    ],
+  },
+  {
+    label: 'Content',
+    tabs: [
+      { value: 'spotlight', label: 'Spotlight', icon: Star },
+      { value: 'builder-center', label: 'Builder Center', icon: FileText },
+      { value: 'social', label: 'Social', icon: Megaphone, canOpen: (a) => a.isAdmin || a.isSocialTeam },
+    ],
+  },
+];
+
 export default function Admin() {
-  const { user: authUser, refreshUser } = useAuth();
-  const [activeTab, setActiveTab] = useState('sprints');
-  // Where the page opens is decided once, in an effect, because authUser
-  // resolves asynchronously after first render.
-  const [landingTabApplied, setLandingTabApplied] = useState(false);
-  const [searchParams] = useSearchParams();
-  const [meetupCount, setMeetupCount] = useState(0);
+  const { user: authUser } = useAuth();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [meetups, setMeetups] = useState<Meetup[]>([]);
+  const [statsFailed, setStatsFailed] = useState(false);
   const [allUsers, setAllUsers] = useState<UserType[]>([]);
-  const [loadingUsers, setLoadingUsers] = useState(false);
+  const [loadingUsers, setLoadingUsers] = useState(true);
+  const [usersFailed, setUsersFailed] = useState(false);
   const [sprints, setSprints] = useState<Sprint[]>([]);
-  const [loadingSprints, setLoadingSprints] = useState(false);
   const [spotlightSubmissions, setSpotlightSubmissions] = useState<SpotlightSubmission[]>([]);
   const [loadingSpotlight, setLoadingSpotlight] = useState(false);
   
-  const isAdmin = authUser?.role === 'organiser' || authUser?.role === 'admin';
-  const isSpeaker = authUser?.role === 'speaker';
-  // Judges get the Hackathons tab in review-only mode: they score submissions
-  // but cannot create, edit or delete hackathons.
-  const isJudge = authUser?.role === 'judge';
-  // From the full role list, since someone on the team may also be a judge.
-  const isSocialTeam = !!authUser?.communityRoles?.includes('social_media');
-  const canUseSocial = isAdmin || isSocialTeam;
+  // Judges get Hackathons for review only: they score submissions but cannot
+  // create, edit or delete. Speakers get a read-only Sprints tab.
+  const access = getAccess(authUser);
+  const { isAdmin } = access;
+
+  const groups = ADMIN_GROUPS
+    .map((group) => ({ ...group, tabs: group.tabs.filter((tab) => tab.canOpen?.(access) ?? isAdmin) }))
+    .filter((group) => group.tabs.length > 0);
+  const tabs = groups.flatMap((group) => group.tabs);
+
+  // The open tab is in the address, so it survives a refresh and can be shared.
+  const activeTab = tabs.find((tab) => tab.value === searchParams.get('tab'))?.value ?? tabs[0]?.value;
+  const activeGroup = groups.find((group) => group.tabs.some((tab) => tab.value === activeTab));
+  const setActiveTab = (tab: string) => setSearchParams({ tab });
 
   // Derived submission stats
   const allSubmissions = sprints.flatMap(s => 
     (s.submissions || []).map(sub => ({ ...sub, sprintTitle: s.title, sprintId: s.id }))
   );
   const pendingSubmissions = allSubmissions.filter(s => s.status === 'pending');
-  const reviewedSubmissions = allSubmissions.filter(s => s.status !== 'pending');
+  const approvedCount = allSubmissions.filter(s => s.status === 'approved').length;
 
   const pendingSpotlights = spotlightSubmissions.filter(s => s.status === 'pending');
   const approvedSpotlights = spotlightSubmissions.filter(s => s.status === 'approved');
@@ -7165,9 +7257,11 @@ export default function Admin() {
     try {
       const fetchedUsers = await getAllUsers();
       setAllUsers(fetchedUsers);
+      setUsersFailed(false);
     } catch (error) {
       console.error('Error fetching users:', error);
       setAllUsers([]);
+      setUsersFailed(true);
     } finally {
       setLoadingUsers(false);
     }
@@ -7176,26 +7270,22 @@ export default function Admin() {
 
   // Fetch sprints from API (for dashboard stats)
   const fetchSprints = useCallback(async () => {
-    setLoadingSprints(true);
     try {
       const fetchedSprints = await getSprints();
       setSprints(fetchedSprints);
     } catch (error) {
       console.error('Error fetching sprints for stats:', error);
-      setSprints([]);
-    } finally {
-      setLoadingSprints(false);
+      setStatsFailed(true);
     }
   }, []);
 
-  // Fetch meetups from API (for header stats only)
-  const fetchMeetupCount = async () => {
+  // Fetch meetups from API (for the header stats and badge rules)
+  const fetchMeetups = async () => {
     try {
-      const allMeetups = await getMeetups();
-      setMeetupCount(allMeetups.length);
+      setMeetups(await getMeetups());
     } catch (error) {
       console.error('Error fetching meetups for stats:', error);
-      setMeetupCount(0);
+      setStatsFailed(true);
     }
   };
 
@@ -7218,48 +7308,31 @@ export default function Admin() {
   useEffect(() => {
     if (isAdmin) {
       fetchUsers();
-      fetchMeetupCount();
+      fetchMeetups();
       fetchSprints();
+      // For the count on its tab, whichever tab is open.
+      fetchSpotlightSubmissions();
     }
   }, [isAdmin]);
 
-  // Load spotlight submissions when spotlight tab is active
-  useEffect(() => {
-    if (isAdmin && activeTab === 'spotlight') {
-      fetchSpotlightSubmissions();
-    }
-  }, [isAdmin, activeTab]);
+  if (!access.canOpenAdmin) return <AccessDenied />;
 
-  // Links in the social calendar's emails open its tab. Otherwise judges and
-  // the social media team, who have no Sprints access, land on their own tab.
-  const socialLinked = searchParams.get('tab') === 'social';
-  useEffect(() => {
-    if (!authUser || landingTabApplied) return;
-    setLandingTabApplied(true);
-    if (canUseSocial && socialLinked) setActiveTab('social');
-    else if (isAdmin || isSpeaker) return;
-    else if (isJudge) setActiveTab('hackathons');
-    else if (isSocialTeam) setActiveTab('social');
-  }, [authUser, landingTabApplied, canUseSocial, socialLinked, isAdmin, isSpeaker, isJudge, isSocialTeam]);
-
-
-  if (!isAdmin && !isSpeaker && !isJudge && !isSocialTeam) {
-    return (
-      <div className="min-h-screen flex flex-col">
-        <Header />
-        <main className="flex-1 container mx-auto px-4 py-8 flex items-center justify-center">
-          <Card className="glass-card max-w-md">
-            <CardContent className="p-8 text-center">
-              <XCircle className="h-12 w-12 mx-auto mb-4 text-destructive" />
-              <h2 className="text-xl font-bold mb-2">Access Denied</h2>
-              <p className="text-muted-foreground">You don't have permission to access this page.</p>
-            </CardContent>
-          </Card>
-        </main>
-        <Footer />
-      </div>
-    );
-  }
+  const pendingByTab: Record<string, number> = {
+    sprints: pendingSubmissions.length,
+    spotlight: pendingSpotlights.length,
+  };
+  const pendingIn = (group: AdminGroup) => group.tabs.reduce((sum, tab) => sum + (pendingByTab[tab.value] ?? 0), 0);
+  const stats = [
+    { label: 'Pending reviews', value: pendingSubmissions.length, color: 'text-primary' },
+    { label: 'Approved', value: approvedCount, color: 'text-green-500' },
+    { label: 'Total sprints', value: sprints.length, color: 'text-amber-500' },
+    { label: 'Total meetups', value: meetups.length, color: 'text-blue-500' },
+  ];
+  // For tabs that work on the member list: wait for it, or say it failed.
+  const withMembers = (tab: React.ReactNode) =>
+    allUsers.length > 0 ? tab
+      : usersFailed ? <LoadFailed what="The member list" onRetry={fetchUsers} />
+        : <div className="flex justify-center py-12" role="status" aria-label="Loading members"><Loader2 className="h-8 w-8 animate-spin text-primary" /></div>;
 
   return (
     <div className="min-h-screen flex flex-col">
@@ -7274,136 +7347,66 @@ export default function Admin() {
             </div>
           </div>
 
-          {/* Quick Stats. The social media team has no access to these numbers. */}
-          {(isAdmin || isSpeaker || isJudge) && <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-8">
-            <Card className="glass-card">
-              <CardContent className="p-4 text-center">
-                <div className="text-3xl font-bold text-primary">{pendingSubmissions.length}</div>
-                <p className="text-sm text-muted-foreground">Pending Reviews</p>
-              </CardContent>
-            </Card>
-            <Card className="glass-card">
-              <CardContent className="p-4 text-center">
-                <div className="text-3xl font-bold text-green-500">{reviewedSubmissions.filter(s => s.status === 'approved').length}</div>
-                <p className="text-sm text-muted-foreground">Approved</p>
-              </CardContent>
-            </Card>
-            <Card className="glass-card">
-              <CardContent className="p-4 text-center">
-                <div className="text-3xl font-bold text-amber-500">{sprints.length}</div>
-                <p className="text-sm text-muted-foreground">Total Sprints</p>
-              </CardContent>
-            </Card>
-            <Card className="glass-card">
-              <CardContent className="p-4 text-center">
-                <div className="text-3xl font-bold text-blue-500">{meetupCount}</div>
-                <p className="text-sm text-muted-foreground">Total Meetups</p>
-              </CardContent>
-            </Card>
-          </div>}
+          {/* Organisers only: nobody else's account can read these numbers. */}
+          {isAdmin && (
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-8">
+              {stats.map((stat) => (
+                <Card key={stat.label} className="glass-card">
+                  <CardContent className="p-4 text-center">
+                    <div className={`text-3xl font-bold ${stat.color}`}>{statsFailed ? '–' : stat.value}</div>
+                    <p className="text-sm text-muted-foreground">{stat.label}</p>
+                  </CardContent>
+                </Card>
+              ))}
+            </div>
+          )}
 
           <Tabs value={activeTab} onValueChange={setActiveTab}>
-            {/* h-auto + justify-start: the base TabsList is a fixed-height,
-                centre-aligned inline-flex, so with this many tabs the wrapped
-                row rendered outside the bar. */}
-            <TabsList className="mb-6 flex-wrap justify-start h-auto gap-1">
-              {(isAdmin || isSpeaker) && (
-                <TabsTrigger value="sprints" className="gap-2">
-                  <Rocket className="h-4 w-4" />
-                  Sprints
-                  {pendingSubmissions.length > 0 && (
-                    <Badge variant="destructive" className="ml-1 h-5 w-5 p-0 flex items-center justify-center">
-                      {pendingSubmissions.length}
-                    </Badge>
-                  )}
-                </TabsTrigger>
-              )}
-              {isAdmin && (
-                <>
-                  <TabsTrigger value="meetups" className="gap-2">
-                    <Calendar className="h-4 w-4" />
-                    Meetups
+            {groups.length > 1 && (
+              <nav aria-label="Admin sections" className="mb-3 flex flex-wrap gap-2">
+                {groups.map((group) => {
+                  const current = group === activeGroup;
+                  const pending = pendingIn(group);
+                  return (
+                    <Button
+                      key={group.label}
+                      variant={current ? 'default' : 'outline'}
+                      size="sm"
+                      aria-current={current ? 'true' : undefined}
+                      onClick={() => { if (!current) setActiveTab(group.tabs[0].value); }}
+                    >
+                      {group.label}
+                      {pending > 0 && <Badge variant="destructive" className="ml-2 px-1.5 py-0">{pending}</Badge>}
+                    </Button>
+                  );
+                })}
+              </nav>
+            )}
+            {activeGroup && tabs.length > 1 && (
+              <TabsList className="mb-6 h-auto max-w-full flex-wrap justify-start gap-1">
+                {activeGroup.tabs.map(({ value, label, icon: Icon }) => (
+                  <TabsTrigger key={value} value={value} className="gap-2">
+                    <Icon className="h-4 w-4" aria-hidden="true" />
+                    {label}
+                    {pendingByTab[value] > 0 && <Badge variant="destructive" className="px-1.5 py-0">{pendingByTab[value]}</Badge>}
                   </TabsTrigger>
-                  <TabsTrigger value="store" className="gap-2">
-                    <ShoppingBag className="h-4 w-4" />
-                    Store
-                  </TabsTrigger>
-                  <TabsTrigger value="achievements" className="gap-2">
-                    <Trophy className="h-4 w-4" />
-                    Achievements
-                  </TabsTrigger>
-                  <TabsTrigger value="members" className="gap-2">
-                    <Users className="h-4 w-4" />
-                    Members
-                  </TabsTrigger>
-                  <TabsTrigger value="badges" className="gap-2">
-                    <Medal className="h-4 w-4" />
-                    Badges
-                  </TabsTrigger>
-                  <TabsTrigger value="college-champs" className="gap-2">
-                    <GraduationCap className="h-4 w-4" />
-                    College Champs
-                  </TabsTrigger>
-                  <TabsTrigger value="cloud-clubs" className="gap-2">
-                    <Cloud className="h-4 w-4" />
-                    Cloud Clubs
-                  </TabsTrigger>
-                  <TabsTrigger value="certifications" className="gap-2">
-                    <Award className="h-4 w-4" />
-                    Circles
-                  </TabsTrigger>
-                  <TabsTrigger value="spotlight" className="gap-2">
-                    <Star className="h-4 w-4" />
-                    Spotlight
-                    {pendingSpotlights.length > 0 && (
-                      <Badge variant="destructive" className="ml-1 h-5 w-5 p-0 flex items-center justify-center">
-                        {pendingSpotlights.length}
-                      </Badge>
-                    )}
-                  </TabsTrigger>
-                  <TabsTrigger value="builder-center" className="gap-2">
-                    <FileText className="h-4 w-4" />
-                    Builder Center
-                  </TabsTrigger>
-                  <TabsTrigger value="aws-events" className="gap-2">
-                    <Award className="h-4 w-4" />
-                    AWS Events
-                  </TabsTrigger>
-                  <TabsTrigger value="kiro-university" className="gap-2">
-                    <Code2 className="h-4 w-4" />
-                    Kiro University
-                  </TabsTrigger>
-                </>
-              )}
-              {(isAdmin || isJudge) && (
-                <TabsTrigger value="hackathons" className="gap-2">
-                  <Swords className="h-4 w-4" />
-                  Hackathons
-                </TabsTrigger>
-              )}
-              {canUseSocial && (
-                <TabsTrigger value="social" className="gap-2">
-                  <Megaphone className="h-4 w-4" />
-                  Social
-                </TabsTrigger>
-              )}
-            </TabsList>
+                ))}
+              </TabsList>
+            )}
 
-            <TabsContent value="sprints" className="space-y-6">
-              <SprintsTab isAdmin={isAdmin} isSpeaker={isSpeaker} authUser={authUser} onRefreshStats={fetchSprints} />
-            </TabsContent>
+            {(isAdmin || access.isSpeaker) && (
+              <TabsContent value="sprints" className="space-y-6">
+                <SprintsTab canManage={isAdmin} allUsers={allUsers} authUser={authUser} onRefreshStats={isAdmin ? fetchSprints : undefined} />
+              </TabsContent>
+            )}
 
-            <TabsContent value="aws-events" className="space-y-6">
-              <AWSEventsTab />
-            </TabsContent>
-
-            {(isAdmin || isJudge) && (
+            {(isAdmin || access.isJudge) && (
               <TabsContent value="hackathons" className="space-y-6">
                 <HackathonsTab canManage={isAdmin} />
               </TabsContent>
             )}
 
-            {canUseSocial && (
+            {(isAdmin || access.isSocialTeam) && (
               <TabsContent value="social" className="space-y-6">
                 <SocialTab isLead={isAdmin} />
               </TabsContent>
@@ -7411,6 +7414,10 @@ export default function Admin() {
 
             {isAdmin && (
               <>
+                <TabsContent value="aws-events" className="space-y-6">
+                  <AWSEventsTab />
+                </TabsContent>
+
                 <TabsContent value="kiro-university" className="space-y-6">
                   <KiroUniversityTab />
                 </TabsContent>
@@ -7432,11 +7439,11 @@ export default function Admin() {
                 </TabsContent>
 
                 <TabsContent value="members">
-                  <MembersTab allUsers={allUsers} onRefresh={fetchUsers} />
+                  {withMembers(<MembersTab allUsers={allUsers} onRefresh={fetchUsers} />)}
                 </TabsContent>
 
                 <TabsContent value="badges">
-                  <BadgesTab allUsers={allUsers} />
+                  {withMembers(<BadgesTab allUsers={allUsers} sprints={sprints} meetups={meetups} />)}
                 </TabsContent>
 
                 <TabsContent value="college-champs">

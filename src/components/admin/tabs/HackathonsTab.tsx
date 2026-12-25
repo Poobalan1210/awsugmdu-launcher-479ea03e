@@ -42,6 +42,7 @@ import { getAllUsers } from '@/lib/userProfile';
 import { useAuth } from '@/contexts/AuthContext';
 import { SubmissionFormBuilder } from '@/components/shared/SubmissionFormBuilder';
 import { UserSelect, UserMultiSelect, SessionPerson } from '@/components/admin/shared/AdminShared';
+import { confirmAction } from '@/lib/confirm';
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -721,7 +722,7 @@ function MentorPoolPanel({ hackathon, allUsers, onChanged }: {
       toast.error('That mentor has no id or email, so it cannot be removed automatically');
       return;
     }
-    if (!confirm(`Remove ${mentor.name} from the mentor pool?`)) return;
+    if (!await confirmAction({ title: `Remove ${mentor.name} from the mentor pool?`, confirmLabel: 'Remove', destructive: true })) return;
 
     setBusy(true);
     try {
@@ -736,7 +737,7 @@ function MentorPoolPanel({ hackathon, allUsers, onChanged }: {
   };
 
   const handleRemoveIndividual = async (participantUserId: string, mentorName: string) => {
-    if (!confirm(`Unassign ${mentorName} from this participant?`)) return;
+    if (!await confirmAction({ title: `Unassign ${mentorName} from this participant?`, confirmLabel: 'Unassign', destructive: true })) return;
     setBusy(true);
     try {
       await removeIndividualMentor(hackathon.id, participantUserId);
@@ -987,7 +988,7 @@ function ResourcesPanel({ hackathon, onChanged }: { hackathon: Hackathon; onChan
   };
 
   const handleDelete = async (resource: HackathonResource) => {
-    if (!confirm(`Remove "${resource.title}" from resources?`)) return;
+    if (!await confirmAction({ title: `Remove "${resource.title}" from resources?`, confirmLabel: 'Remove', destructive: true })) return;
     try {
       await deleteHackathonResource(hackathon.id, resource.id);
       toast.success('Resource removed');
@@ -1136,7 +1137,7 @@ function TeamsPanel({ hackathon, teams, allUsers, canManage = true, onChanged }:
       toast.error('That mentor has no id or email, so it cannot be removed automatically');
       return;
     }
-    if (!confirm(`Remove ${mentor.name} as a mentor for ${team.name}?`)) return;
+    if (!await confirmAction({ title: `Remove ${mentor.name} as a mentor for ${team.name}?`, confirmLabel: 'Remove', destructive: true })) return;
 
     setAssigning(team.id);
     try {
@@ -1644,7 +1645,7 @@ function HackathonCard({ hackathon, sprints, allUsers, canManage, onChanged }: {
   }, [hackathon.id]);
 
   const handleDelete = async () => {
-    if (!confirm(`Delete "${hackathon.title}"? This also removes its teams and submissions and cannot be undone.`)) {
+    if (!await confirmAction({ title: `Delete "${hackathon.title}"?`, description: "Its teams and submissions are deleted too. This can't be undone.", confirmLabel: 'Delete', destructive: true })) {
       return;
     }
     try {
@@ -1705,7 +1706,7 @@ function HackathonCard({ hackathon, sprints, allUsers, canManage, onChanged }: {
       <CardContent>
         <Collapsible onOpenChange={open => { if (open && !loaded) loadDetail(); }}>
           <CollapsibleTrigger asChild>
-            <Button variant="outline" size="sm" className="w-full gap-2">
+            <Button variant="outline" size="sm" className="h-auto min-h-9 w-full gap-2 whitespace-normal">
               {canManage
                 ? 'Manage teams, mentors, resources and submissions'
                 : 'Review submissions and award points'}

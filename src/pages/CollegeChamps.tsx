@@ -18,6 +18,9 @@ import { SubmitTaskDialog } from '@/components/college-champs/SubmitTaskDialog';
 import { ShareButton } from '@/components/common/ShareButton';
 import { generateCollegeRankShare, generateCollegeActivityShare } from '@/lib/sharing';
 import { profilePath } from '@/lib/profileSlug';
+import { useQueryClient } from '@tanstack/react-query';
+import { memberListQuery } from '@/lib/userProfile';
+import { isEventOpen } from '@/lib/meetups';
 
 const containerVariants = {
   hidden: { opacity: 0 },
@@ -205,13 +208,13 @@ function CollegeDetailView({ college, rank }: { college: College, rank: number }
     ? (completedTasks.length / allAvailableTasks.length) * 100 
     : 0;
 
+  const queryClient = useQueryClient();
   // Fetch member details from API
   useEffect(() => {
     const fetchMembers = async () => {
       try {
         setLoadingMembers(true);
-        const { getAllUsers } = await import('@/lib/userProfile');
-        const allUsers = await getAllUsers();
+        const allUsers = await queryClient.fetchQuery(memberListQuery);
 
         // Filter to get only members of this college
         const members = allUsers.filter(user => college.members.includes(user.id));
@@ -231,7 +234,7 @@ function CollegeDetailView({ college, rank }: { college: College, rank: number }
     };
 
     fetchMembers();
-  }, [college.members, college.champsLeadId]);
+  }, [college.members, college.champsLeadId, queryClient]);
 
   // Filter members based on search query
   const filteredMembers = useMemo(() => {
@@ -246,9 +249,8 @@ function CollegeDetailView({ college, rank }: { college: College, rank: number }
   }, [memberDetails, memberSearchQuery]);
 
   // Separate past and upcoming events
-  const now = new Date();
-  const pastEvents = college.hostedEvents.filter(event => new Date(event.date) < now || event.status === 'completed');
-  const upcomingEvents = college.hostedEvents.filter(event => new Date(event.date) >= now && event.status === 'upcoming');
+  const pastEvents = college.hostedEvents.filter(event => !isEventOpen(event));
+  const upcomingEvents = college.hostedEvents.filter(event => isEventOpen(event) && event.status === 'upcoming');
 
   return (
     <div className="flex flex-col overflow-hidden h-full gap-4">
@@ -893,8 +895,7 @@ export default function CollegeChamps() {
   const totalPoints = colleges.reduce((sum, c) => sum + (c.totalPoints || 0), 0);
   const totalEvents = colleges.reduce((sum, c) => {
     const events = c.hostedEvents || [];
-    const now = new Date();
-    return sum + events.filter(e => e.status === 'completed' || new Date(e.date) < now).length;
+    return sum + events.filter(e => !isEventOpen(e)).length;
   }, 0);
   const totalMembers = colleges.reduce((sum, c) => sum + (c.members?.length || 0), 0);
 
@@ -962,7 +963,7 @@ export default function CollegeChamps() {
 
         {/* Main Content */}
         <section className="py-12 container mx-auto px-4">
-          <div className="grid lg:grid-cols-3 gap-8">
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
             {/* Leaderboard */}
             <div className="lg:col-span-2">
               <div className="flex items-center justify-between mb-6">
@@ -1070,13 +1071,14 @@ export default function CollegeChamps() {
                     and the chance to compete with top engineering colleges across India.
                   </p>
                   <div className="flex flex-wrap gap-4">
-                    <Button size="lg" variant="secondary" className="bg-white text-blue-600 hover:bg-white/90">
-                      Register Your College
-                      <ArrowRight className="ml-2 h-5 w-5" />
+                    <Button size="lg" variant="secondary" asChild className="bg-white text-blue-600 hover:bg-white/90">
+                      <Link to="/contact?topic=college-champs">
+                        Register Your College
+                        <ArrowRight className="ml-2 h-5 w-5" />
+                      </Link>
                     </Button>
-                    <Button size="lg" variant="outline" className="border-white/50 text-white hover:bg-white/10 hover:border-white bg-transparent">
-                      Learn More
-                      <ExternalLink className="ml-2 h-4 w-4" />
+                    <Button size="lg" variant="outline" asChild className="border-white/50 text-white hover:bg-white/10 hover:border-white bg-transparent">
+                      <Link to="/about">About us</Link>
                     </Button>
                   </div>
                 </div>

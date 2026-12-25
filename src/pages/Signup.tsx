@@ -17,6 +17,10 @@ import { getAllColleges, College } from '@/lib/colleges';
 import { getAllCloudClubs, CloudClub } from '@/lib/cloudClubs';
 import { createUserProfile } from '@/lib/userProfile';
 import { UnconfirmedAccountError, messageOf, nameOf } from '@/lib/authErrors';
+import { useAuthLinks } from '@/hooks/useAuthLinks';
+import { PASSWORD_HINT, isAcceptablePassword } from '@/lib/password';
+import { safeRedirectPath } from '@/lib/redirect';
+import { normalizeUrl } from '@/lib/utils';
 
 type UserType = 'student' | 'professional';
 
@@ -49,8 +53,8 @@ interface OnboardingData {
 const STEPS = [
   { id: 1, title: 'Account', description: 'Create your account' },
   { id: 2, title: 'Verify', description: 'Verify your email' },
-  { id: 3, title: 'Profile', description: 'Upload your photo & choose role' },
-  { id: 4, title: 'Details', description: 'Complete your profile' },
+  { id: 3, title: 'Profile', description: 'Tell us who you are' },
+  { id: 4, title: 'Details', description: 'Everything here is optional. You can add it later from your profile.' },
 ];
 
 export default function Signup() {
@@ -58,12 +62,13 @@ export default function Signup() {
   const [showPassword, setShowPassword] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [otpValue, setOtpValue] = useState('');
-  const [otpSent, setOtpSent] = useState(false);
+  // The email and password the code was sent for, to tell if either changed.
+  const [codeSentFor, setCodeSentFor] = useState<{ email: string; password: string } | null>(null);
   const [otpVerified, setOtpVerified] = useState(false);
 
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
-  const redirectTo = searchParams.get('redirect');
+  const redirectTo = safeRedirectPath(searchParams.get('redirect'));
   const prefillEmail = searchParams.get('email') || '';
   const { toast } = useToast();
   const { signUp, confirmSignUp, resendConfirmationCode, signIn, signOut, refreshUser } = useAuth();
@@ -75,7 +80,7 @@ export default function Signup() {
   const [signedInEarly, setSignedInEarly] = useState(false);
   // This email already has an account and the password typed here doesn't match it.
   const [existingAccount, setExistingAccount] = useState(false);
-  const loginHref = redirectTo ? `/login?redirect=${encodeURIComponent(redirectTo)}` : '/login';
+  const links = useAuthLinks();
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [colleges, setColleges] = useState<College[]>([]);
@@ -158,21 +163,32 @@ export default function Signup() {
     setFormData(prev => ({ ...prev, [field]: value }));
   };
 
+  // Creates the login, which emails the code, then moves to the code step.
   const handleSendOTP = async () => {
-    if (!formData.name.trim() || !formData.email.trim() || formData.password.length < 8) {
+    if (!isAcceptablePassword(formData.password)) {
       toast({
-        title: "Validation error",
-        description: "Please fill in all required fields with a password of at least 8 characters.",
+        title: "Choose a stronger password",
+        description: PASSWORD_HINT,
         variant: "destructive",
       });
       return;
     }
 
+    // Came back to this step without changing anything: the code still works.
+    if (codeSentFor?.email === formData.email && codeSentFor.password === formData.password) {
+      setCurrentStep(2);
+      return;
+    }
+
+    setExistingAccount(false);
+    setResumingSignup(false);
+    setOtpValue('');
     setIsLoading(true);
     try {
       const output = await signUp(formData.email, formData.password, formData.name);
       setUserId(output.userId);
-      setOtpSent(true);
+      setCodeSentFor({ email: formData.email, password: formData.password });
+      setCurrentStep(2);
       toast({
         title: "Verification code sent!",
         description: `We've sent a 6-digit code to ${formData.email}`,
@@ -203,7 +219,7 @@ export default function Signup() {
         title: "You already have an account",
         description: "We've signed you in.",
       });
-      navigate(redirectTo && redirectTo.startsWith('/') && !redirectTo.startsWith('//') ? redirectTo : '/');
+      navigate(redirectTo ?? '/');
     } catch (error) {
       if (error instanceof UnconfirmedAccountError) {
         try {
@@ -217,13 +233,15 @@ export default function Signup() {
           return;
         }
         setResumingSignup(true);
-        setOtpSent(true);
+        setCodeSentFor({ email: formData.email, password: formData.password });
+        setCurrentStep(2);
         toast({
           title: "Welcome back",
           description: `You started signing up earlier. We've sent a new code to ${formData.email}.`,
         });
       } else if (nameOf(error) === 'NotAuthorizedException') {
         setExistingAccount(true);
+        setCurrentStep(2);
       } else {
         toast({
           title: "Sign up failed",
@@ -259,7 +277,7 @@ export default function Signup() {
             title: "Email confirmed",
             description: "Please sign in to finish setting up your account.",
           });
-          navigate(loginHref);
+          navigate(links.login);
           return;
         }
       }
@@ -299,6 +317,7 @@ export default function Signup() {
       // session (a resumed signup is already signed in from the email-code step)
       if (!signedInEarly) {
         await signIn(formData.email, formData.password, true);
+        setSignedInEarly(true); // so a retry after a failed save doesn't sign in twice
       }
 
       // Upload profile photo to S3
@@ -348,17 +367,18 @@ export default function Signup() {
 
           collegeName: formData.collegeName || undefined,
           collegeCity: formData.collegeCity || undefined,
-          isCollegeChamp: formData.isCollegeChamp || undefined,
+          // Only with a college or club chosen, since the details can be skipped.
+          isCollegeChamp: !!formData.champCollegeId || undefined,
           champCollegeId: formData.champCollegeId || undefined,
-          isCloudClub: formData.isCloudClub || undefined,
+          isCloudClub: !!formData.cloudClubId || undefined,
           cloudClubId: formData.cloudClubId || undefined,
           designation: formData.designation || undefined,
           companyName: formData.companyName || undefined,
           companyCity: formData.companyCity || undefined,
           country: formData.country || undefined,
-          linkedIn: formData.linkedIn || undefined,
-          github: formData.github || undefined,
-          twitter: formData.twitter || undefined,
+          linkedIn: normalizeUrl(formData.linkedIn),
+          github: normalizeUrl(formData.github),
+          twitter: normalizeUrl(formData.twitter),
         });
         
         toast({
@@ -388,13 +408,8 @@ export default function Signup() {
         description: "Your account has been created successfully.",
       });
 
-      // Navigate to home (or back to the page that sent the user here, e.g. a
-      // speaker invitation acceptance page). Only allow same-origin paths.
-      if (redirectTo && redirectTo.startsWith('/') && !redirectTo.startsWith('//')) {
-        navigate(redirectTo);
-      } else {
-        navigate('/');
-      }
+      // Back to the page that sent them here (a speaker invitation, say).
+      navigate(redirectTo ?? '/');
     } catch (error: any) {
       console.error('Signup error:', error);
       const errorMessage = error.message || "Failed to create your account. Please try again.";
@@ -411,34 +426,22 @@ export default function Signup() {
   const canProceed = () => {
     switch (currentStep) {
       case 1:
-        return formData.name.trim() && formData.email.trim() && formData.password.length >= 8;
-      case 2:
-        return otpVerified;
+        return !!(formData.name.trim() && formData.email.trim() && formData.password);
       case 3:
-        return formData.userType !== '' && formData.profilePhoto !== '';
-      case 4:
-        if (formData.userType === 'student') {
-          if (!formData.affiliationType) return false;
-          if (formData.affiliationType === 'champ' && !formData.champCollegeId) return false;
-          if (formData.affiliationType === 'club' && !formData.cloudClubId) return false;
-          if (formData.affiliationType === 'other') {
-            return formData.collegeName.trim() !== '' && formData.collegeCity.trim() !== '';
-          }
-          return true;
-        } else {
-          return formData.designation.trim() && formData.companyName.trim() && formData.companyCity.trim() && formData.country.trim();
-        }
+        return formData.userType !== '';
       default:
-        return false;
+        return true;
     }
   };
 
-  const nextStep = () => {
-    if (currentStep < 4) {
-      setCurrentStep(prev => prev + 1);
-    } else {
-      handleSubmit();
-    }
+  // The main button of each step, and the Enter key.
+  const handleStepSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isLoading || !canProceed()) return;
+    if (currentStep === 1) handleSendOTP();
+    else if (currentStep === 2) { if (codeSentFor && !existingAccount && !otpVerified) handleVerifyOTP(); }
+    else if (currentStep === 3) setCurrentStep(4);
+    else handleSubmit();
   };
 
   const prevStep = () => {
@@ -506,6 +509,8 @@ export default function Signup() {
         </CardHeader>
         
         <CardContent className="px-6 pb-6">
+          {/* Links without https:// are fixed on save, so step 4 skips the browser's URL check. */}
+          <form onSubmit={handleStepSubmit} noValidate={currentStep === 4}>
           <AnimatePresence mode="wait" custom={currentStep}>
             <motion.div
               key={currentStep}
@@ -526,6 +531,8 @@ export default function Signup() {
                       <Input
                         id="name"
                         type="text"
+                        autoComplete="name"
+                        required
                         placeholder="John Doe"
                         value={formData.name}
                         onChange={(e) => updateFormData('name', e.target.value)}
@@ -541,6 +548,8 @@ export default function Signup() {
                       <Input
                         id="email"
                         type="email"
+                        autoComplete="email"
+                        required
                         placeholder="you@example.com"
                         value={formData.email}
                         onChange={(e) => updateFormData('email', e.target.value)}
@@ -556,6 +565,9 @@ export default function Signup() {
                       <Input
                         id="password"
                         type={showPassword ? 'text' : 'password'}
+                        autoComplete="new-password"
+                        aria-describedby="password-hint"
+                        required
                         placeholder="••••••••"
                         value={formData.password}
                         onChange={(e) => updateFormData('password', e.target.value)}
@@ -565,12 +577,13 @@ export default function Signup() {
                         type="button"
                         onClick={() => setShowPassword(!showPassword)}
                         className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                        aria-label={showPassword ? 'Hide password' : 'Show password'}
                       >
                         {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                       </button>
                     </div>
-                    <p className="text-xs text-muted-foreground">
-                      Must be at least 8 characters
+                    <p id="password-hint" className="text-xs text-muted-foreground">
+                      {PASSWORD_HINT}
                     </p>
                   </div>
                 </div>
@@ -584,7 +597,7 @@ export default function Signup() {
                       <Shield className="h-8 w-8 text-primary" />
                     </div>
                     <p className="text-sm text-muted-foreground mb-4">
-                      We need to verify your email address: <span className="font-medium text-foreground">{formData.email}</span>
+                      {existingAccount ? 'You entered ' : 'We sent a code to '}<span className="font-medium text-foreground">{formData.email}</span>
                     </p>
                   </div>
 
@@ -596,10 +609,10 @@ export default function Signup() {
                       </p>
                       <div className="flex gap-2">
                         <Button asChild className="flex-1">
-                          <Link to={loginHref}>Sign in</Link>
+                          <Link to={links.login}>Sign in</Link>
                         </Button>
                         <Button asChild variant="outline" className="flex-1">
-                          <Link to="/forgot-password">Reset password</Link>
+                          <Link to={links.forgotPassword}>Reset password</Link>
                         </Button>
                       </div>
                       <button
@@ -613,21 +626,6 @@ export default function Signup() {
                         Use a different email
                       </button>
                     </div>
-                  ) : !otpSent ? (
-                    <Button 
-                      onClick={handleSendOTP} 
-                      className="w-full" 
-                      disabled={isLoading}
-                    >
-                      {isLoading ? (
-                        <>
-                          <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                          Sending...
-                        </>
-                      ) : (
-                        'Send Verification Code'
-                      )}
-                    </Button>
                   ) : !otpVerified ? (
                     <div className="space-y-4">
                       {resumingSignup && (
@@ -636,8 +634,10 @@ export default function Signup() {
                         </p>
                       )}
                       <div className="flex flex-col items-center gap-4">
-                        <Label>Enter the 6-digit code</Label>
+                        <Label htmlFor="signup-code">Enter the 6-digit code</Label>
                         <InputOTP
+                          id="signup-code"
+                          autoFocus
                           maxLength={6}
                           value={otpValue}
                           onChange={setOtpValue}
@@ -653,7 +653,7 @@ export default function Signup() {
                         </InputOTP>
                       </div>
                       <Button 
-                        onClick={handleVerifyOTP} 
+                        type="submit"
                         className="w-full" 
                         disabled={isLoading || otpValue.length !== 6}
                       >
@@ -707,9 +707,11 @@ export default function Signup() {
                 <div className="space-y-6">
                   {/* Profile Photo Upload */}
                   <div className="space-y-3">
-                    <Label className="text-base">Profile Photo</Label>
+                    <p className="text-base font-medium">Profile photo <span className="text-sm font-normal text-muted-foreground">(optional)</span></p>
                     <div className="flex flex-col items-center gap-4">
-                      <div 
+                      <button
+                        type="button"
+                        aria-label={formData.profilePhoto ? 'Change profile photo' : 'Upload profile photo'}
                         className={`relative w-28 h-28 rounded-full border-2 border-dashed transition-all cursor-pointer overflow-hidden ${
                           formData.profilePhoto 
                             ? 'border-primary' 
@@ -734,7 +736,7 @@ export default function Signup() {
                             <span className="text-xs">Upload</span>
                           </div>
                         )}
-                      </div>
+                      </button>
                       <input
                         ref={fileInputRef}
                         type="file"
@@ -1069,12 +1071,14 @@ export default function Signup() {
             </motion.div>
           </AnimatePresence>
 
-          {/* Navigation Buttons */}
+          {/* Navigation. The code step has its own button. */}
           <div className="flex justify-between mt-6 pt-4 border-t">
+            {/* No way back into the account steps once the email is confirmed. */}
             <Button
+              type="button"
               variant="ghost"
               onClick={prevStep}
-              disabled={currentStep === 1 || isLoading}
+              disabled={currentStep === 1 || currentStep === 3 || (currentStep === 2 && otpVerified) || isLoading}
               className="gap-2"
             >
               <ChevronLeft className="h-4 w-4" />
@@ -1082,19 +1086,15 @@ export default function Signup() {
             </Button>
 
             {currentStep !== 2 && (
-              <Button
-                onClick={nextStep}
-                disabled={!canProceed() || isLoading}
-                className="gap-2"
-              >
+              <Button type="submit" disabled={!canProceed() || isLoading} className="gap-2">
                 {isLoading ? (
                   <>
                     <Loader2 className="h-4 w-4 animate-spin" />
-                    Processing...
+                    {currentStep === 1 ? 'Sending code...' : 'Finishing...'}
                   </>
                 ) : currentStep === 4 ? (
                   <>
-                    Complete Setup
+                    Finish
                     <Check className="h-4 w-4" />
                   </>
                 ) : (
@@ -1106,10 +1106,11 @@ export default function Signup() {
               </Button>
             )}
           </div>
+          </form>
 
           <div className="mt-6 text-center text-sm">
             <span className="text-muted-foreground">Already have an account? </span>
-            <Link to="/login" className="text-primary hover:underline font-medium">
+            <Link to={links.login} className="text-primary hover:underline font-medium">
               Sign in
             </Link>
           </div>

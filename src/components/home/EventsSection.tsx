@@ -6,8 +6,10 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { format, parseISO } from 'date-fns';
-import { useState, useEffect } from 'react';
-import { getMeetups } from '@/lib/meetups';
+import { useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { NextEventNotice } from '@/components/common/NextEventNotice';
+import { getMeetups, isEventOpen } from '@/lib/meetups';
 import { Meetup } from '@/data/mockData';
 
 const getEventTypeBadge = (type: string) => {
@@ -44,7 +46,7 @@ const containerVariants: Variants = {
 
 function EventCard({ event }: { event: Meetup }) {
   const eventDate = parseISO(event.date);
-  const isUpcoming = event.status === 'upcoming' || event.status === 'draft';
+  const isUpcoming = isEventOpen(event);
 
   return (
     <motion.div
@@ -88,26 +90,18 @@ function EventCard({ event }: { event: Meetup }) {
 }
 
 export function EventsSection() {
-  const [meetups, setMeetups] = useState<Meetup[]>([]);
-  const [loading, setLoading] = useState(true);
-
-  useEffect(() => {
-    const fetchMeetups = async () => {
-      try {
-        const allMeetups = await getMeetups();
-        setMeetups(allMeetups.filter(m => m.status !== 'draft'));
-      } catch (error) {
-        console.error('Failed to fetch meetups:', error);
-        setMeetups([]);
-      } finally {
-        setLoading(false);
-      }
-    };
-    fetchMeetups();
-  }, []);
+  // Same cache key as the Meetups page, so opening it needs no second download.
+  const { data: meetups = [], isLoading: loading } = useQuery({
+    queryKey: ['meetups'],
+    queryFn: () => getMeetups(),
+  });
+  const [chosenTab, setChosenTab] = useState<string | null>(null);
 
   const upcomingEvents = meetups.filter((e) => e.status === 'upcoming');
   const pastEvents = meetups.filter((e) => e.status === 'completed');
+
+  // Highlights open first when nothing is coming up.
+  const activeTab = chosenTab ?? (upcomingEvents.length === 0 && pastEvents.length > 0 ? 'past' : 'upcoming');
 
   if (loading) {
     return (
@@ -156,7 +150,9 @@ export function EventsSection() {
         </Button>
       </div>
 
-      <Tabs defaultValue="upcoming" className="w-full">
+      {upcomingEvents.length === 0 && <NextEventNotice className="mb-6" />}
+
+      <Tabs value={activeTab} onValueChange={setChosenTab} className="w-full">
         <TabsList className="grid w-full grid-cols-2 max-w-xs mb-6">
           <TabsTrigger value="upcoming" className="relative">
             Upcoming

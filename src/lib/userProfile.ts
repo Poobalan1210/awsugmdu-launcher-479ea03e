@@ -71,8 +71,12 @@ export async function updateUserProfile(userId: string, data: Partial<CreateUser
   });
 }
 
+/**
+ * Every member, without their point and activity history. For one member's
+ * history use getUserProfile.
+ */
 export async function getAllUsers(): Promise<User[]> {
-  const response = await callApi('/users', {
+  const response = await callApi('/users?view=summary', {
     method: 'GET',
   });
   
@@ -106,6 +110,43 @@ export async function getAllUsers(): Promise<User[]> {
                     isOrganiserEmail(user.email)
   }));
 }
+
+/** Shared cache key for the member list, so pages reuse one download. */
+export const memberListQuery = { queryKey: ['all-users'], queryFn: getAllUsers };
+
+export interface LeaderboardEntry {
+  id: string;
+  name: string;
+  avatar?: string;
+  points: number;
+  badgeCount: number;
+  /** Position by points, from 1. */
+  rank: number;
+}
+
+/** Members by points, highest first, without anyone hidden from the leaderboard. */
+export async function getLeaderboard(limit?: number): Promise<LeaderboardEntry[]> {
+  const response = await callApi<{ users?: (User & { userId?: string; badgeCount?: number })[] }>(
+    `/users?view=leaderboard${limit ? `&limit=${limit}` : ''}`,
+  );
+  // Sorted and ranked again here: an API without this view returns every
+  // member, unsorted and with hidden members included.
+  return (response.users ?? [])
+    .filter((u) => !u.hideFromLeaderboard)
+    .sort((a, b) => (b.points || 0) - (a.points || 0) || String(a.name).localeCompare(String(b.name)))
+    .slice(0, limit)
+    .map((u, index) => ({
+      id: u.userId || u.id,
+      name: u.name || 'Member',
+      avatar: u.avatar,
+      points: u.points || 0,
+      badgeCount: u.badgeCount ?? u.badges?.length ?? 0,
+      rank: index + 1,
+    }));
+}
+
+export const leaderboardQuery = { queryKey: ['leaderboard'], queryFn: () => getLeaderboard() };
+
 export async function deleteUserProfile(userId: string): Promise<{ success: boolean; message: string }> {
   return callApi(`/users/${userId}`, {
     method: 'DELETE',

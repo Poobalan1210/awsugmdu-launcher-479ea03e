@@ -13,6 +13,7 @@ import { toast } from 'sonner';
 import { getStoreItems, createStoreItem, updateStoreItem, deleteStoreItem, getOrders, assignCodeToOrder, updateOrderStatus, fulfillmentOf, SHIPPING_WINDOW, type FulfillmentMethod, type StoreItem, type Order } from '@/lib/store';
 import { uploadFileToS3 } from '@/lib/s3Upload';
 import { getUserProfile } from '@/lib/userProfile';
+import { confirmAction } from '@/lib/confirm';
 
 type FulfillmentFilter = 'all' | FulfillmentMethod;
 
@@ -291,7 +292,7 @@ export default function StoreManagement() {
   };
 
   const handleDeleteItem = async (id: string) => {
-    if (!confirm('Are you sure you want to delete this item?')) return;
+    if (!await confirmAction({ title: 'Delete this item?', description: "This can't be undone.", confirmLabel: 'Delete', destructive: true })) return;
     
     try {
       await deleteStoreItem(id);
@@ -422,10 +423,10 @@ export default function StoreManagement() {
                         )}
                       </div>
                       <div className="flex gap-2">
-                        <Button size="sm" variant="ghost" onClick={() => handleEditItem(item)}>
+                        <Button size="sm" variant="ghost" aria-label={`Edit ${item.name}`} onClick={() => handleEditItem(item)}>
                           <Edit className="h-4 w-4" />
                         </Button>
-                        <Button size="sm" variant="ghost" onClick={() => handleDeleteItem(item.id)}>
+                        <Button size="sm" variant="ghost" aria-label={`Delete ${item.name}`} onClick={() => handleDeleteItem(item.id)}>
                           <Trash2 className="h-4 w-4" />
                         </Button>
                       </div>

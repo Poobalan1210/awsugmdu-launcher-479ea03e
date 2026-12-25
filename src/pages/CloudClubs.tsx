@@ -18,6 +18,9 @@ import { SubmitTaskDialog } from '@/components/cloud-clubs/SubmitTaskDialog';
 import { ShareButton } from '@/components/common/ShareButton';
 import { generateCollegeRankShare, generateCollegeActivityShare } from '@/lib/sharing';
 import { profilePath } from '@/lib/profileSlug';
+import { useQueryClient } from '@tanstack/react-query';
+import { memberListQuery } from '@/lib/userProfile';
+import { isEventOpen } from '@/lib/meetups';
 
 const containerVariants = {
   hidden: { opacity: 0 },
@@ -198,12 +201,12 @@ function ClubDetailView({ club, rank }: { club: CloudClub, rank: number }) {
     ? (completedTasks.length / allAvailableTasks.length) * 100 
     : 0;
 
+  const queryClient = useQueryClient();
   useEffect(() => {
     const fetchMembers = async () => {
       try {
         setLoadingMembers(true);
-        const { getAllUsers } = await import('@/lib/userProfile');
-        const allUsers = await getAllUsers();
+        const allUsers = await queryClient.fetchQuery(memberListQuery);
 
         const members = allUsers.filter(user => club.members.includes(user.id));
         setMemberDetails(members);
@@ -221,7 +224,7 @@ function ClubDetailView({ club, rank }: { club: CloudClub, rank: number }) {
     };
 
     fetchMembers();
-  }, [club.members, club.clubLeadId]);
+  }, [club.members, club.clubLeadId, queryClient]);
 
   const filteredMembers = useMemo(() => {
     if (!memberSearchQuery.trim()) return memberDetails;
@@ -234,9 +237,8 @@ function ClubDetailView({ club, rank }: { club: CloudClub, rank: number }) {
     );
   }, [memberDetails, memberSearchQuery]);
 
-  const now = new Date();
-  const pastEvents = club.hostedEvents.filter(event => new Date(event.date) < now || event.status === 'completed');
-  const upcomingEvents = club.hostedEvents.filter(event => new Date(event.date) >= now && event.status === 'upcoming');
+  const pastEvents = club.hostedEvents.filter(event => !isEventOpen(event));
+  const upcomingEvents = club.hostedEvents.filter(event => isEventOpen(event) && event.status === 'upcoming');
 
   return (
     <div className="flex flex-col overflow-hidden h-full gap-4">
@@ -933,7 +935,7 @@ export default function CloudClubs() {
 
         {/* Main Content */}
         <section className="py-12 container mx-auto px-4">
-          <div className="grid lg:grid-cols-3 gap-8">
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
             {/* Leaderboard */}
             <div className="lg:col-span-2">
               <div className="flex items-center justify-between mb-6">
@@ -1041,13 +1043,14 @@ export default function CloudClubs() {
                     and the chance to compete with top colleges across India.
                   </p>
                   <div className="flex flex-wrap gap-4">
-                    <Button size="lg" variant="secondary" className="bg-white text-teal-600 hover:bg-white/90">
-                      Register Your College
-                      <ArrowRight className="ml-2 h-5 w-5" />
+                    <Button size="lg" variant="secondary" asChild className="bg-white text-teal-600 hover:bg-white/90">
+                      <Link to="/contact?topic=cloud-clubs">
+                        Register Your College
+                        <ArrowRight className="ml-2 h-5 w-5" />
+                      </Link>
                     </Button>
-                    <Button size="lg" variant="outline" className="border-white/50 text-white hover:bg-white/10 hover:border-white bg-transparent">
-                      Learn More
-                      <ExternalLink className="ml-2 h-4 w-4" />
+                    <Button size="lg" variant="outline" asChild className="border-white/50 text-white hover:bg-white/10 hover:border-white bg-transparent">
+                      <Link to="/about">About us</Link>
                     </Button>
                   </div>
                 </div>

@@ -101,7 +101,12 @@ export function Footer() {
               </Link>
             </li>
             <li>
-              <Link to="/events" className="text-sm text-muted-foreground hover:text-primary transition-colors">
+              <Link to="/leaderboard" className="text-sm text-muted-foreground hover:text-primary transition-colors">
+                Leaderboard
+              </Link>
+            </li>
+            <li>
+              <Link to="/meetups" className="text-sm text-muted-foreground hover:text-primary transition-colors">
                 Events
               </Link>
             </li>

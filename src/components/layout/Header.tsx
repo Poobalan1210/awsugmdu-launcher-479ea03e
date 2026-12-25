@@ -15,6 +15,8 @@ import {
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Badge } from '@/components/ui/badge';
 import { useAuth } from '@/contexts/AuthContext';
+import { useAuthLinks } from '@/hooks/useAuthLinks';
+import { getAccess } from '@/lib/access';
 import { cn } from '@/lib/utils';
 import logo from '@/assets/logo.png';
 
@@ -23,6 +25,7 @@ const primaryNavItems = [
   { name: 'Home', path: '/' },
   { name: 'Meetups', path: '/meetups' },
   { name: 'Achievements', path: '/achievements' },
+  { name: 'Leaderboard', path: '/leaderboard' },
   { name: 'Store', path: '/store' },
 ];
 
@@ -74,9 +77,8 @@ export function Header() {
     }
   };
 
-  const isAdmin = user?.role === 'organiser' || user?.role === 'admin';
-  const isSpeaker = user?.role === 'speaker';
-  const isSocialTeam = !!user?.communityRoles?.includes('social_media');
+  const links = useAuthLinks();
+  const { isAdmin, canOpenAdmin } = getAccess(user);
   const isProgramsActive = programItems.some(item => location.pathname === item.path);
 
   const linkClass = (active: boolean) =>
@@ -167,7 +169,7 @@ export function Header() {
           </NavigationMenuList>
         </NavigationMenu>
 
-        {(isAdmin || isSpeaker || isSocialTeam) && <Link to="/admin" className={`px-3 py-2 rounded-md text-sm font-medium transition-colors flex items-center gap-1 ${location.pathname.startsWith('/admin') ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground hover:bg-muted'}`}>
+        {canOpenAdmin && <Link to="/admin" className={`px-3 py-2 rounded-md text-sm font-medium transition-colors flex items-center gap-1 ${location.pathname.startsWith('/admin') ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground hover:bg-muted'}`}>
           <Shield className="h-4 w-4" />
           Admin
         </Link>}
@@ -184,7 +186,7 @@ export function Header() {
         ) : isAuthenticated && user ? (
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button variant="ghost" className="relative h-10 w-10 rounded-full">
+              <Button variant="ghost" className="relative h-10 w-10 rounded-full" aria-label="Account menu">
                 <Avatar className="h-10 w-10 border-2 border-primary">
                   <AvatarImage src={user.avatar} alt={user.name} />
                   <AvatarFallback>{user.name?.charAt(0) || 'U'}</AvatarFallback>
@@ -214,7 +216,7 @@ export function Header() {
                   Profile
                 </Link>
               </DropdownMenuItem>
-              {(isAdmin || isSpeaker || isSocialTeam) && (
+              {canOpenAdmin && (
                 <DropdownMenuItem asChild>
                   <Link to="/admin" className="flex items-center cursor-pointer">
                     <Shield className="h-4 w-4 mr-2" />
@@ -232,23 +234,23 @@ export function Header() {
         ) : (
           <div className="hidden sm:flex items-center gap-2">
             <Button variant="ghost" asChild>
-              <Link to="/login">Log in</Link>
+              <Link to={links.login}>Log in</Link>
             </Button>
             <Button asChild>
-              <Link to="/signup">Sign up</Link>
+              <Link to={links.signup}>Sign up</Link>
             </Button>
           </div>
         )}
 
         {/* Mobile Menu Button */}
-        <Button variant="ghost" size="icon" className="lg:hidden" onClick={() => setMobileMenuOpen(!mobileMenuOpen)}>
+        <Button variant="ghost" size="icon" className="lg:hidden" aria-label={mobileMenuOpen ? 'Close menu' : 'Open menu'} aria-expanded={mobileMenuOpen} onClick={() => setMobileMenuOpen(!mobileMenuOpen)}>
           {mobileMenuOpen ? <X className="h-6 w-6" /> : <Menu className="h-6 w-6" />}
         </Button>
       </div>
     </div>
 
     {/* Mobile Navigation */}
-    {mobileMenuOpen && <div className="lg:hidden border-t border-border bg-background animate-fade-in">
+    {mobileMenuOpen && <div className="lg:hidden max-h-[calc(100dvh-4rem)] overflow-y-auto border-t border-border bg-background animate-fade-in">
       <nav className="container mx-auto px-4 py-4 flex flex-col gap-2">
         {/* Campaign CTA — remove this block when the campaign ends */}
         {campaignIsLive() && (
@@ -287,7 +289,7 @@ export function Header() {
           );
         })}
 
-        {(isAdmin || isSpeaker || isSocialTeam) && <Link to="/admin" onClick={() => setMobileMenuOpen(false)} className={`px-4 py-3 rounded-md text-sm font-medium transition-colors flex items-center gap-2 ${location.pathname.startsWith('/admin') ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground hover:bg-muted'}`}>
+        {canOpenAdmin && <Link to="/admin" onClick={() => setMobileMenuOpen(false)} className={`px-4 py-3 rounded-md text-sm font-medium transition-colors flex items-center gap-2 ${location.pathname.startsWith('/admin') ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground hover:bg-muted'}`}>
           <Shield className="h-4 w-4" />
           Admin Panel
         </Link>}
@@ -298,12 +300,12 @@ export function Header() {
         {!isAuthenticated && !isLoading && (
           <div className="flex flex-col gap-2 pt-4 border-t border-border mt-2">
             <Button variant="outline" asChild>
-              <Link to="/login" onClick={() => setMobileMenuOpen(false)}>
+              <Link to={links.login} onClick={() => setMobileMenuOpen(false)}>
                 Log in
               </Link>
             </Button>
             <Button asChild>
-              <Link to="/signup" onClick={() => setMobileMenuOpen(false)}>
+              <Link to={links.signup} onClick={() => setMobileMenuOpen(false)}>
                 Sign up
               </Link>
             </Button>

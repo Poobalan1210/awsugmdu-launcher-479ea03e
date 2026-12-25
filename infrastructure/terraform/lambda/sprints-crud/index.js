@@ -210,6 +210,17 @@ async function listSprints(event) {
     }
   }
   
+  // ?view=summary leaves out the submissions, which are most of the response.
+  // GET /sprints/{id} still has them.
+  if (queryParams.view === 'summary') {
+    return createResponse(200, {
+      sprints: sprints.map(({ submissions, ...sprint }) => ({
+        ...sprint,
+        submissionCount: (submissions || []).length,
+      })),
+    });
+  }
+
   return createResponse(200, { sprints });
 }
 

@@ -559,7 +559,7 @@ function ApiKeyCard() {
             Sign in with your AWS UG Madurai account to generate your personal Kironomics API key.
           </p>
           <Link
-            to="/login"
+            to="/login?redirect=%2Fkironomics"
             className="inline-flex items-center gap-2 font-pixel text-[10px] bg-violet-500 hover:bg-violet-400 text-white kiro-pixel-border py-3 px-5 rounded"
           >
             <LogIn className="h-4 w-4" /> Sign in to get your key

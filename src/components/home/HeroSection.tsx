@@ -4,6 +4,7 @@ import { ArrowRight, Rocket, Users, UsersRound, Calendar, CalendarCheck, Award, 
 import { Button } from '@/components/ui/button';
 import { useQuery } from '@tanstack/react-query';
 import { getCommunityStats } from '@/lib/stats';
+import { useAuth } from '@/contexts/AuthContext';
 import { MEETUP_MEMBER_COUNT, MEETUPS_HOSTED_COUNT, BEST_UG_NOMINATIONS } from '@/data/achievements';
 
 export function HeroSection() {
@@ -12,7 +13,15 @@ export function HeroSection() {
     queryFn: getCommunityStats,
   });
 
+  const { isAuthenticated } = useAuth();
   const activeSprint = stats?.activeSprint ?? null;
+
+  // Only point at the sprint while one is running.
+  const primaryAction = activeSprint
+    ? { label: 'Join Skill Sprint', path: '/skill-sprint' }
+    : isAuthenticated
+      ? { label: 'Explore Circles', path: '/circles' }
+      : { label: 'Join the community', path: '/signup' };
 
   // `isStatic` values are shown as-is (already include their suffix) and never
   // show a loading skeleton; the rest come from the live /stats query.
@@ -135,8 +144,8 @@ const itemVariants: Variants = {
             className="flex flex-col sm:flex-row gap-4 justify-center mb-16"
           >
             <Button size="lg" asChild className="group">
-              <Link to="/skill-sprint">
-                Join Skill Sprint
+              <Link to={primaryAction.path}>
+                {primaryAction.label}
                 <motion.span
                   className="ml-2"
                   animate={{ x: [0, 5, 0] }}
@@ -184,7 +193,7 @@ const itemVariants: Variants = {
                     animate={{ opacity: 1, scale: 1 }}
                     transition={{ delay: index * 0.1 }}
                   >
-                    {stat.value}+
+                    {stats ? `${stat.value}+` : '–'}
                   </motion.p>
                 )}
                 <p className="text-sm text-muted-foreground">{stat.label}</p>

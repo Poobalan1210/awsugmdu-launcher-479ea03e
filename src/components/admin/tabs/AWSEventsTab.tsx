@@ -12,6 +12,7 @@ import { getAWSEvents, createAWSEvent, deleteAWSEvent, getPendingEventSubmission
 import { toast } from 'sonner';
 import { format, parseISO } from 'date-fns';
 import { useAuth } from '@/contexts/AuthContext';
+import { confirmAction } from '@/lib/confirm';
 
 function CreateEventDialog({ onCreated }: { onCreated: () => void }) {
   const [open, setOpen] = useState(false);
@@ -133,7 +134,7 @@ export default function AWSEventsTab() {
   };
 
   const handleDeleteEvent = async (id: string) => {
-    if (!window.confirm('Are you sure you want to delete this event? This will not delete associated submissions.')) return;
+    if (!await confirmAction({ title: 'Delete this event?', description: 'Its submissions are kept.', confirmLabel: 'Delete', destructive: true })) return;
     try {
       await deleteAWSEvent(id);
       toast.success('Event deleted');

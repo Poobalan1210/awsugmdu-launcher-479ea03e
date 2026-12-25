@@ -16,7 +16,7 @@ import { Label } from '@/components/ui/label';
 import { submitMeetupVerification, normalizeMeetupProfileUrl, getMeetupGroupUrl } from '@/lib/meetup';
 import { mockBadges, communityRoles, CommunityRole, User as UserType } from '@/data/mockData';
 import { getSprints } from '@/lib/sprints';
-import { getUserProfile, getAllUsers, updateUserProfile } from '@/lib/userProfile';
+import { getUserProfile, leaderboardQuery, memberListQuery, updateUserProfile } from '@/lib/userProfile';
 import { getAllColleges, College } from '@/lib/colleges';
 import { getUserRoles } from '@/lib/userRoles';
 import { format, parseISO } from 'date-fns';
@@ -124,7 +124,7 @@ export default function Profile() {
         if (slug) {
           // Resolve slug to a user by fetching all users and matching
           try {
-            const allUsers = await getAllUsers();
+            const allUsers = await queryClient.ensureQueryData(memberListQuery);
             const matched = allUsers.find(u => matchesSlug(slug, u.name, u.id));
             if (matched) {
               const apiUser = await getUserProfile(matched.id);
@@ -252,6 +252,10 @@ export default function Profile() {
   }, []);
 
   const user = profileUser;
+
+  // Members without points, or hidden by an organiser, have no rank.
+  const { data: leaderboard = [] } = useQuery({ ...leaderboardQuery, enabled: !!user?.points });
+  const rank = user?.points ? leaderboard.find((entry) => entry.id === user.id)?.rank : undefined;
   const isOwnProfile = !slug || (authUser && profileUser && profileUser.id === authUser.id);
 
   // Builder Center articles this member claimed. Public, on every profile.
@@ -428,6 +432,7 @@ export default function Profile() {
     if (result.pointsAdded > 0) {
       setPointActivitiesVersion((v) => v + 1);
       queryClient.invalidateQueries({ queryKey: ['all-users'] });
+      queryClient.invalidateQueries({ queryKey: ['leaderboard'] });
       // The header reads the points from the signed-in user.
       refreshUser();
     }
@@ -825,10 +830,10 @@ export default function Profile() {
                         <span className="text-muted-foreground">redeemable points</span>
                       </div>
                     )}
-                    {user.rank > 0 && (
+                    {rank && (
                       <div className="flex items-center gap-2 text-sm">
                         <Medal className="h-4 w-4 text-amber-500" />
-                        <span className="font-semibold">Rank #{user.rank}</span>
+                        <Link to="/leaderboard" className="font-semibold hover:text-primary hover:underline">Rank #{rank}</Link>
                       </div>
                     )}
                     <div className="flex items-center gap-2 text-sm">

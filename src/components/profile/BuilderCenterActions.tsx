@@ -3,6 +3,7 @@ import { CheckCircle, Link2, Loader2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { builderProfileUrl, removeBuilderLink, type MyBuilderContent } from '@/lib/builderCenter';
+import { confirmAction } from '@/lib/confirm';
 
 interface BuilderCenterActionsProps {
   content: MyBuilderContent;
@@ -23,9 +24,15 @@ export function BuilderCenterActions({ content, reviewableCount, onReview, onAdd
 
   const handleUnlink = async (alias: string) => {
     const isAdded = added.some(l => l.alias === alias);
-    if (!confirm(isAdded
-      ? `Remove @${alias} from your profile?`
-      : `Unlink @${alias}? Articles already on your profile stay, but new ones won't be added automatically.`)) return;
+    const confirmed = await confirmAction(isAdded
+      ? { title: `Remove @${alias} from your profile?`, confirmLabel: 'Remove', destructive: true }
+      : {
+          title: `Unlink @${alias}?`,
+          description: "Articles already on your profile stay, but new ones won't be added automatically.",
+          confirmLabel: 'Unlink',
+          destructive: true,
+        });
+    if (!confirmed) return;
     setBusy(alias);
     try {
       await removeBuilderLink(alias);

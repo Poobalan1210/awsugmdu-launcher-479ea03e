@@ -106,6 +106,19 @@ export async function getSprints(status?: 'upcoming' | 'active' | 'completed'): 
   return response.sprints || [];
 }
 
+export type SprintSummary = Omit<Sprint, 'submissions'> & { submissionCount: number };
+
+/** Sprints without their submissions, for lists and pickers. */
+export async function getSprintSummaries(): Promise<SprintSummary[]> {
+  const response = await callApi<{ sprints?: (Omit<Sprint, 'submissions'> & Partial<Pick<Sprint, 'submissions'>> & { submissionCount?: number })[] }>(
+    '/sprints?view=summary',
+  );
+  return (response.sprints ?? []).map(({ submissions, ...sprint }) => ({
+    ...sprint,
+    submissionCount: sprint.submissionCount ?? submissions?.length ?? 0,
+  }));
+}
+
 export async function getSprint(id: string): Promise<Sprint> {
   const response = await callApi<SprintResponse>(`/sprints/${id}`);
   return response.sprint;

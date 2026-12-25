@@ -1,3 +1,4 @@
+import { endOfDay, isPast, parseISO } from 'date-fns';
 import { callApi } from './api';
 import { Meetup, MeetupType } from '@/data/mockData';
 import type { SocialPlan } from './socialPlan';
@@ -70,6 +71,16 @@ export async function getMeetups(status?: 'draft' | 'upcoming' | 'completed' | '
   const queryParams = status ? `?status=${status}` : '';
   const response = await callApi<MeetupsResponse>(`/meetups${queryParams}`);
   return response.meetups || [];
+}
+
+/**
+ * Is the event today or still to come? An event stays open through its whole
+ * last day, so registration and the join link are there when people need them,
+ * unless an organiser has already ended it.
+ */
+export function isEventOpen(event: { date: string; endDate?: string; status: string }): boolean {
+  if (event.status === 'completed') return false;
+  return !isPast(endOfDay(parseISO(event.endDate || event.date)));
 }
 
 export async function getMeetup(id: string): Promise<Meetup> {

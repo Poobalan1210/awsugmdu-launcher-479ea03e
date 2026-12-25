@@ -3,9 +3,11 @@ import { Toaster } from "@/components/ui/toaster";
 import { Toaster as Sonner } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { BrowserRouter, Routes, Route } from "react-router-dom";
+import { BrowserRouter, Navigate, Routes, Route } from "react-router-dom";
+import { MotionConfig } from "framer-motion";
 import { AuthProvider } from "@/contexts/AuthContext";
-import { ProtectedRoute } from "@/components/auth/ProtectedRoute";
+import { ConfirmHost } from "@/components/common/ConfirmHost";
+import { RouteEffects } from "@/components/common/RouteEffects";
 import Index from "./pages/Index";
 
 // Pages load on demand so the first visit only downloads the home page; the
@@ -59,6 +61,8 @@ const KiroUniversity = lazyPage(() => import("./pages/KiroUniversity"));
 const KiroUnsubscribe = lazyPage(() => import("./pages/KiroUnsubscribe"));
 const Nominate = lazyPage(() => import("./pages/Nominate"));
 const Achievements = lazyPage(() => import("./pages/Achievements"));
+const About = lazyPage(() => import("./pages/About"));
+const Contact = lazyPage(() => import("./pages/Contact"));
 const NotFound = lazyPage(() => import("./pages/NotFound"));
 
 const queryClient = new QueryClient({
@@ -85,9 +89,12 @@ const App = () => (
   <QueryClientProvider client={queryClient}>
     <AuthProvider>
       <TooltipProvider>
+        <MotionConfig reducedMotion="user">
         <Toaster />
         <Sonner />
+        <ConfirmHost />
         <BrowserRouter>
+          <RouteEffects />
           <Suspense fallback={<PageFallback />}>
           <Routes>
             <Route path="/" element={<Index />} />
@@ -124,93 +131,35 @@ const App = () => (
             {/* Achievements — public showcase of awards, milestones & community highlights */}
             <Route path="/achievements" element={<Achievements />} />
             
-            {/* Protected Routes */}
-            <Route path="/profile" element={
-              <ProtectedRoute>
-                <Profile />
-              </ProtectedRoute>
-            } />
-            <Route path="/u/:slug" element={
-              <ProtectedRoute>
-                <Profile />
-              </ProtectedRoute>
-            } />
-            <Route path="/skill-sprint" element={
-              <ProtectedRoute>
-                <SkillSprint />
-              </ProtectedRoute>
-            } />
-            <Route path="/skill-sprint/:sprintId" element={
-              <ProtectedRoute>
-                <SkillSprint />
-              </ProtectedRoute>
-            } />
-            <Route path="/hackathons" element={
-              <ProtectedRoute>
-                <Hackathons />
-              </ProtectedRoute>
-            } />
+            <Route path="/about" element={<About />} />
+            <Route path="/contact" element={<Contact />} />
+            {/* Older links say /events; the events page is /meetups */}
+            <Route path="/events" element={<Navigate to="/meetups" replace />} />
+
+            {/* Open to everyone. Each page asks for a login where one is needed. */}
+            <Route path="/profile" element={<Profile />} />
+            <Route path="/u/:slug" element={<Profile />} />
+            <Route path="/skill-sprint" element={<SkillSprint />} />
+            <Route path="/skill-sprint/:sprintId" element={<SkillSprint />} />
+            <Route path="/hackathons" element={<Hackathons />} />
             {/* Team invite emails link here with ?invite={token}&team={teamId} */}
-            <Route path="/hackathons/:hackathonId" element={
-              <ProtectedRoute>
-                <Hackathons />
-              </ProtectedRoute>
-            } />
-            <Route path="/college-champs" element={
-              <ProtectedRoute>
-                <CollegeChamps />
-              </ProtectedRoute>
-            } />
-            <Route path="/cloud-clubs" element={
-              <ProtectedRoute>
-                <CloudClubs />
-              </ProtectedRoute>
-            } />
-            <Route path="/community-spotlight" element={
-              <ProtectedRoute>
-                <CommunitySpotlight />
-              </ProtectedRoute>
-            } />
-            <Route path="/circles" element={
-              <ProtectedRoute>
-                <Circles />
-              </ProtectedRoute>
-            } />
-            <Route path="/store" element={
-              <ProtectedRoute>
-                <Store />
-              </ProtectedRoute>
-            } />
-            <Route path="/meetups" element={
-              <ProtectedRoute>
-                <Meetups />
-              </ProtectedRoute>
-            } />
-            <Route path="/leaderboard" element={
-              <ProtectedRoute>
-                <Leaderboard />
-              </ProtectedRoute>
-            } />
-            <Route path="/dashboard" element={
-              <ProtectedRoute>
-                <Dashboard />
-              </ProtectedRoute>
-            } />
-            <Route path="/admin" element={
-              <ProtectedRoute>
-                <Admin />
-              </ProtectedRoute>
-            } />
-            <Route path="/aws-events" element={
-              <ProtectedRoute>
-                <AWSEvents />
-              </ProtectedRoute>
-            } />
+            <Route path="/hackathons/:hackathonId" element={<Hackathons />} />
+            <Route path="/college-champs" element={<CollegeChamps />} />
+            <Route path="/cloud-clubs" element={<CloudClubs />} />
+            <Route path="/community-spotlight" element={<CommunitySpotlight />} />
+            <Route path="/circles" element={<Circles />} />
+            <Route path="/store" element={<Store />} />
+            <Route path="/meetups" element={<Meetups />} />
+            <Route path="/leaderboard" element={<Leaderboard />} />
+            <Route path="/dashboard" element={<Dashboard />} />
+            <Route path="/admin" element={<Admin />} />
+            <Route path="/aws-events" element={<AWSEvents />} />
             {/* ADD ALL CUSTOM ROUTES ABOVE THE CATCH-ALL "*" ROUTE */}
             <Route path="*" element={<NotFound />} />
           </Routes>
           </Suspense>
         </BrowserRouter>
+        </MotionConfig>
       </TooltipProvider>
     </AuthProvider>
   </QueryClientProvider>

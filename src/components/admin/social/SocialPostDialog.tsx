@@ -14,6 +14,7 @@ import {
   type SocialAction, type SocialChannel, type SocialImage, type SocialPost, type SocialPostInput,
 } from '@/lib/social';
 import { StatusBadge } from './status';
+import { confirmAction } from '@/lib/confirm';
 
 const MAX_IMAGE_MB = 8;
 const IMAGE_TYPES = ['image/jpeg', 'image/png'];
@@ -177,8 +178,8 @@ export function SocialPostDialog({ post, initialDate, isLead, onChanged, onDelet
     setComment('');
   });
 
-  const handleDelete = () => {
-    if (!confirm(`Delete "${post!.title}"? This cannot be undone.`)) return;
+  const handleDelete = async () => {
+    if (!await confirmAction({ title: `Delete "${post!.title}"?`, description: "This can't be undone.", confirmLabel: 'Delete', destructive: true })) return;
     run('delete', async () => {
       await deleteSocialPost(post!);
       toast.success('Post deleted');
@@ -214,9 +215,9 @@ export function SocialPostDialog({ post, initialDate, isLead, onChanged, onDelet
     }
   };
 
-  const handleClose = () => {
+  const handleClose = async () => {
     if (busy) return;
-    if ((dirty || comment.trim()) && !confirm('Close without saving your changes?')) return;
+    if ((dirty || comment.trim()) && !await confirmAction({ title: 'Close without saving your changes?', confirmLabel: 'Close without saving', cancelLabel: 'Keep editing', destructive: true })) return;
     onClose();
   };
 

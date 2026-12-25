@@ -314,7 +314,7 @@ function SetupSection({
  * said what taking part actually involves. "Two checkboxes, one command, then
  * build" is the thing that converts someone who is on the fence.
  */
-function HowItWorks({ onJoin, joined }: { onJoin: () => void; joined: boolean }) {
+function HowItWorks({ onJoin, canJoin }: { onJoin: () => void; canJoin: boolean }) {
   const steps = [
     {
       icon: CircleCheck,
@@ -374,7 +374,7 @@ function HowItWorks({ onJoin, joined }: { onJoin: () => void; joined: boolean })
           );
         })}
       </div>
-      {!joined && (
+      {canJoin && (
         <Button size="lg" onClick={onJoin}>
           Start step 1
           <ArrowRight className="h-4 w-4 ml-2" />
@@ -1024,6 +1024,9 @@ export default function KiroUniversity() {
   const actionRef = useRef<HTMLElement>(null);
   const scrollToAction = () =>
     actionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  const leaderboardRef = useRef<HTMLElement>(null);
+  const scrollToLeaderboard = () =>
+    leaderboardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   const myRank = leaderboard.find((row) => row.userId === user?.id)?.rank ?? null;
   const officialWinnersOnBoard = leaderboard.filter((row) => isOfficialWinner(row.userId)).length;
   const challengeOver = timeLeftToDeadline().passed;
@@ -1146,6 +1149,11 @@ export default function KiroUniversity() {
                     Go to my progress
                     <ArrowRight className="h-4 w-4 ml-2" />
                   </Button>
+                ) : challengeOver ? (
+                  <Button size="lg" onClick={scrollToLeaderboard}>
+                    See the final leaderboard
+                    <ArrowRight className="h-4 w-4 ml-2" />
+                  </Button>
                 ) : (
                   <Button size="lg" onClick={scrollToAction}>
                     {isAuthenticated ? 'Join the build-along' : 'Sign in and join'}
@@ -1163,7 +1171,7 @@ export default function KiroUniversity() {
               <dl className="mt-9 grid max-w-2xl grid-cols-2 gap-4 sm:grid-cols-3">
                 {[
                   { k: 'Max credits', v: MAX_CREDITS.toLocaleString(), s: 'from Kiro, per person' },
-                  { k: 'Entries close', v: '6 Oct', s: '12:29 PM IST' },
+                  { k: challengeOver ? 'Entries closed' : 'Entries close', v: '6 Oct', s: '12:29 PM IST' },
                   { k: 'Builders joined', v: stats.joinedCount.toLocaleString(), s: 'from our community' },
                 ].map((x) => (
                   <div key={x.k}>
@@ -1191,9 +1199,9 @@ export default function KiroUniversity() {
             <section className="space-y-5">
               <div className="flex items-center gap-2">
                 <Rocket className="h-5 w-5 text-primary" />
-                <h2 className="text-xl font-semibold">How it works</h2>
+                <h2 className="text-xl font-semibold">{challengeOver ? 'How it worked' : 'How it works'}</h2>
               </div>
-              <HowItWorks onJoin={scrollToAction} joined={joined} />
+              <HowItWorks onJoin={scrollToAction} canJoin={!challengeOver} />
             </section>
           )}
 
@@ -1218,7 +1226,7 @@ export default function KiroUniversity() {
             <div className="flex items-center gap-2">
               <Sparkles className="h-5 w-5 text-primary" />
               <h2 className="text-xl font-semibold">
-                {joined ? 'Your progress' : 'Join the build-along'}
+                {joined ? 'Your progress' : challengeOver ? 'This challenge has ended' : 'Join the build-along'}
               </h2>
             </div>
 
@@ -1232,8 +1240,9 @@ export default function KiroUniversity() {
               <Card className="glass-card">
                 <CardContent className="py-10 text-center space-y-4">
                   <p className="text-muted-foreground max-w-md mx-auto">
-                    Sign in with your AWS User Group Madurai account to join, get your setup
-                    command and appear on the leaderboard.
+                    {challengeOver
+                      ? 'Took part? Log in to see your progress and claim your prize.'
+                      : 'Sign in with your AWS User Group Madurai account to join, get your setup command and appear on the leaderboard.'}
                   </p>
                   <div className="flex flex-wrap justify-center gap-3">
                     <Button asChild>
@@ -1241,10 +1250,21 @@ export default function KiroUniversity() {
                         <LogIn className="h-4 w-4 mr-2" /> Sign in
                       </Link>
                     </Button>
-                    <Button asChild variant="outline">
-                      <Link to="/signup?redirect=%2Fkiro">Create an account</Link>
-                    </Button>
+                    {!challengeOver && (
+                      <Button asChild variant="outline">
+                        <Link to="/signup?redirect=%2Fkiro">Create an account</Link>
+                      </Button>
+                    )}
                   </div>
+                </CardContent>
+              </Card>
+            ) : !joined && challengeOver ? (
+              <Card className="glass-card max-w-2xl">
+                <CardContent className="space-y-4 py-8">
+                  <p className="text-muted-foreground">
+                    Entries closed on 6 October. New challenges are announced at our events.
+                  </p>
+                  <Button asChild variant="outline"><Link to="/meetups">See our events</Link></Button>
                 </CardContent>
               </Card>
             ) : !joined ? (
@@ -1363,7 +1383,7 @@ export default function KiroUniversity() {
           </section>
 
           {/* Leaderboard */}
-          <section className="space-y-5">
+          <section ref={leaderboardRef} className="space-y-5 scroll-mt-20">
             <div className="flex items-center gap-2">
               <GitCommit className="h-5 w-5 text-primary" />
               <h2 className="text-xl font-semibold">Leaderboard</h2>

@@ -1,9 +1,9 @@
 import { fetchAuthSession } from 'aws-amplify/auth';
 import { API_BASE_URL } from './aws-config';
 
-// Moderator-only routes (pin/unpin, hand-adding entries to an agent circle)
-// identify the caller from this header rather than a body field, so it must be
-// attached to those requests. Returns just the content-type when signed out.
+// The API identifies the member behind every write from this header and answers
+// 401 without it, so it goes on every request that changes something. Returns
+// just the content-type when signed out.
 async function authHeaders(): Promise<Record<string, string>> {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   try {
@@ -48,6 +48,8 @@ export interface Circle {
   color: string;
   scheduledSessions: GroupSession[];
   messages: GroupMessage[];
+  /** Set by listCircles, which may leave `messages` empty. */
+  messageCount?: number;
   agentConfig?: AgentConfig | null;
   createdAt: string;
   updatedAt: string;
@@ -95,16 +97,19 @@ export interface GroupReply {
   isPinned?: boolean; // Pinned by a moderator; sorts to the top of the thread
 }
 
-// List all circles or filter by level
+// List all circles or filter by level. Messages may be left out: use
+// messageCount for lists and getCircle for one circle's messages.
 export async function listCircles(level?: string): Promise<Circle[]> {
-  const url = level 
-    ? `${API_BASE_URL}/circles?level=${encodeURIComponent(level)}`
-    : `${API_BASE_URL}/circles`;
+  const url = `${API_BASE_URL}/circles?view=summary${level ? `&level=${encodeURIComponent(level)}` : ''}`;
   
   const response = await fetch(url);
   if (!response.ok) throw new Error('Failed to fetch circles');
-  const data = await response.json();
-  return data.groups;
+  const data: { groups?: (Circle & { messages?: GroupMessage[] })[] } = await response.json();
+  return (data.groups ?? []).map((group) => ({
+    ...group,
+    messages: group.messages ?? [],
+    messageCount: group.messageCount ?? group.messages?.length ?? 0,
+  }));
 }
 
 // Get a single circle
@@ -126,10 +131,10 @@ export async function createCircle(group: {
 }): Promise<Circle> {
   const response = await fetch(`${API_BASE_URL}/circles`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: await authHeaders(),
     body: JSON.stringify(group)
   });
-  if (!response.ok) throw new Error('Failed to create circle');
+  if (!response.ok) throw new Error(await errorMessage(response, 'Failed to create circle'));
   const data = await response.json();
   return data.group;
 }
@@ -144,10 +149,10 @@ export async function updateCircle(id: string, updates: {
 }): Promise<Circle> {
   const response = await fetch(`${API_BASE_URL}/circles/${id}`, {
     method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
+    headers: await authHeaders(),
     body: JSON.stringify(updates)
   });
-  if (!response.ok) throw new Error('Failed to update circle');
+  if (!response.ok) throw new Error(await errorMessage(response, 'Failed to update circle'));
   const data = await response.json();
   return data.group;
 }
@@ -155,19 +160,20 @@ export async function updateCircle(id: string, updates: {
 // Delete a circle
 export async function deleteCircle(id: string): Promise<void> {
   const response = await fetch(`${API_BASE_URL}/circles/${id}`, {
-    method: 'DELETE'
+    method: 'DELETE',
+    headers: await authHeaders(),
   });
-  if (!response.ok) throw new Error('Failed to delete circle');
+  if (!response.ok) throw new Error(await errorMessage(response, 'Failed to delete circle'));
 }
 
 // Join a circle
 export async function joinCircle(id: string, userId: string): Promise<Circle> {
   const response = await fetch(`${API_BASE_URL}/circles/${id}/join`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: await authHeaders(),
     body: JSON.stringify({ userId })
   });
-  if (!response.ok) throw new Error('Failed to join circle');
+  if (!response.ok) throw new Error(await errorMessage(response, 'Failed to join circle'));
   const data = await response.json();
   return data.group;
 }
@@ -205,14 +211,32 @@ export async function updateGroupMessage(groupId: string, messageId: string, upd
   return data.group;
 }
 
+// Delete a message. Allowed for its author and the circle's moderators.
+export async function deleteGroupMessage(groupId: string, messageId: string): Promise<void> {
+  const response = await fetch(`${API_BASE_URL}/circles/${groupId}/messages/${messageId}`, {
+    method: 'DELETE',
+    headers: await authHeaders(),
+  });
+  if (!response.ok) throw new Error(await errorMessage(response, 'Failed to delete message'));
+}
+
+// Delete a reply. Allowed for its author and the circle's moderators.
+export async function deleteMessageReply(groupId: string, messageId: string, replyId: string): Promise<void> {
+  const response = await fetch(`${API_BASE_URL}/circles/${groupId}/messages/${messageId}/replies/${replyId}`, {
+    method: 'DELETE',
+    headers: await authHeaders(),
+  });
+  if (!response.ok) throw new Error(await errorMessage(response, 'Failed to delete reply'));
+}
+
 // Toggle like on a message
 export async function toggleMessageLike(groupId: string, messageId: string, userId: string): Promise<{ group: Circle; liked: boolean }> {
   const response = await fetch(`${API_BASE_URL}/circles/${groupId}/messages/${messageId}/like`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: await authHeaders(),
     body: JSON.stringify({ userId })
   });
-  if (!response.ok) throw new Error('Failed to toggle message like');
+  if (!response.ok) throw new Error(await errorMessage(response, 'Failed to toggle message like'));
   return await response.json();
 }
 
@@ -225,10 +249,10 @@ export async function addMessageReply(groupId: string, messageId: string, reply:
 }): Promise<{ group: Circle; reply: GroupReply }> {
   const response = await fetch(`${API_BASE_URL}/circles/${groupId}/messages/${messageId}/replies`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: await authHeaders(),
     body: JSON.stringify(reply)
   });
-  if (!response.ok) throw new Error('Failed to add reply');
+  if (!response.ok) throw new Error(await errorMessage(response, 'Failed to add reply'));
   return await response.json();
 }
 
@@ -251,10 +275,10 @@ export async function updateMessageReply(groupId: string, messageId: string, rep
 export async function toggleReplyLike(groupId: string, messageId: string, replyId: string, userId: string): Promise<{ group: Circle; liked: boolean }> {
   const response = await fetch(`${API_BASE_URL}/circles/${groupId}/messages/${messageId}/replies/${replyId}/like`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: await authHeaders(),
     body: JSON.stringify({ userId, replyId })
   });
-  if (!response.ok) throw new Error('Failed to toggle reply like');
+  if (!response.ok) throw new Error(await errorMessage(response, 'Failed to toggle reply like'));
   return await response.json();
 }
 

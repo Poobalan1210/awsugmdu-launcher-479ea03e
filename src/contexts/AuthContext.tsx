@@ -54,6 +54,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // Without this, assigning the judge role in the members tab would have no
       // effect: it would never reach user.role and the UI could not gate on it.
       role = 'judge';
+    } else if (communityRoleValues.includes('speaker')) {
+      role = 'speaker';
     }
     
     return {

@@ -31,6 +31,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import {
   DynamicSubmissionFields, validateSubmissionFields,
 } from '@/components/shared/DynamicSubmissionFields';
+import { confirmAction } from '@/lib/confirm';
 
 // ---------------------------------------------------------------------------
 // Shared bits
@@ -125,7 +126,7 @@ function HackathonListView() {
             body="Keep an eye on this space — the next one will show up here."
           />
         ) : (
-          <div className="grid gap-4 md:grid-cols-2">
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
             {hackathons.map(hackathon => (
               <Link key={hackathon.id} to={`/hackathons/${hackathon.id}`} className="block group">
                 <Card className="glass-card h-full transition-all group-hover:border-primary/40 group-hover:shadow-lg">
@@ -852,11 +853,11 @@ function MyTeamPanel({ hackathon, team, onChanged }: {
     if (!user) return;
     const isOnlyMember = team.members.length === 1;
     const confirmText = lead && isOnlyMember
-      ? `Leave and disband "${team.name}"?`
+      ? 'You are the only member, so this disbands the team.'
       : lead
-        ? `Leave "${team.name}"? The next member becomes lead.`
-        : `Leave "${team.name}"?`;
-    if (!confirm(confirmText)) return;
+        ? 'The next member becomes lead.'
+        : undefined;
+    if (!await confirmAction({ title: `Leave "${team.name}"?`, description: confirmText, confirmLabel: 'Leave', destructive: true })) return;
 
     try {
       const result = await leaveTeam(hackathon.id, team.id, user.id);
@@ -869,7 +870,7 @@ function MyTeamPanel({ hackathon, team, onChanged }: {
 
   const handleRemove = async (memberUserId: string, name: string) => {
     if (!user) return;
-    if (!confirm(`Remove ${name} from the team?`)) return;
+    if (!await confirmAction({ title: `Remove ${name} from the team?`, confirmLabel: 'Remove', destructive: true })) return;
     try {
       await removeTeamMember(hackathon.id, team.id, memberUserId, user.id);
       toast.success(`${name} removed`);
@@ -893,7 +894,7 @@ function MyTeamPanel({ hackathon, team, onChanged }: {
   };
 
   const handleDisband = async () => {
-    if (!confirm(`Disband "${team.name}"? This removes the team and its submission.`)) return;
+    if (!await confirmAction({ title: `Disband "${team.name}"?`, description: "The team and its submission are deleted. This can't be undone.", confirmLabel: 'Disband', destructive: true })) return;
     try {
       await deleteTeam(hackathon.id, team.id);
       toast.success('Team disbanded');
@@ -1821,7 +1822,7 @@ function ResourcesTab({ hackathon, isRegistered }: { hackathon: Hackathon; isReg
           <h3 className="text-sm font-semibold uppercase tracking-wide text-muted-foreground">
             {category}
           </h3>
-          <div className="grid gap-3 md:grid-cols-2">
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
             {items.map(resource => (
               <a
                 key={resource.id}

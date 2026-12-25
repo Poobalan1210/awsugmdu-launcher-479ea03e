@@ -16,17 +16,21 @@ import { Plus, Calendar, Users, CheckCircle, XCircle, Clock, ExternalLink, Award
 import { format, parseISO } from 'date-fns';
 import { toast } from 'sonner';
 import { 
-  Sprint, Submission, SubmissionField, User as UserType, 
-  mockSprints, mockUsers 
+  Sprint, Submission, SubmissionField, User as UserType,
 } from '@/data/mockData';
 import { getSprints, createSprint, updateSprint, deleteSprint, addSession, reviewSubmission, CreateSessionData } from '@/lib/sprints';
 import { uploadFileToS3 } from '@/lib/s3Upload';
 import { SessionPerson, SessionPeopleManager } from '@/components/admin/shared/AdminShared';
 import { SubmissionFormBuilder } from '@/components/shared/SubmissionFormBuilder';
+import { confirmAction } from '@/lib/confirm';
+import { LoadFailed } from '@/components/common/LoadFailed';
+import { Pager } from '@/components/common/Pager';
 
 interface SprintsTabProps {
-  isAdmin: boolean;
-  isSpeaker: boolean;
+  /** Organisers. Everyone else sees the sprints without the controls, which the API would refuse. */
+  canManage: boolean;
+  /** For picking a session's people. */
+  allUsers: UserType[];
   authUser: UserType | null;
   onRefreshStats?: () => void;
 }
@@ -35,9 +39,13 @@ interface SprintsTabProps {
 // Sub-components
 // --------------------------------------------------------------------------
 
-function SubmissionReview({ submission, submissionFormConfig, onAction }: {
+const QUEUE_PAGE_SIZE = 10;
+
+function SubmissionReview({ submission, submissionFormConfig, readOnly = false, onAction }: {
   submission: Submission & { sprintTitle: string };
   submissionFormConfig?: SubmissionField[];
+  /** Hides the points and approve/reject panel. */
+  readOnly?: boolean;
   onAction: (action: 'approve' | 'reject', points?: number, feedback?: string) => void
 }) {
   const [points, setPoints] = useState(submission.points || 100);
@@ -51,7 +59,7 @@ function SubmissionReview({ submission, submissionFormConfig, onAction }: {
       <CardContent className="p-0">
         <Collapsible defaultOpen={false} className="w-full group/main-collapsible">
           <CollapsibleTrigger asChild>
-            <div className="p-4 border-b border-border/50 bg-muted/20 flex flex-wrap items-center justify-between gap-4 cursor-pointer hover:bg-muted/30 transition-colors">
+            <div role="button" tabIndex={0} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.currentTarget.click(); } }} className="p-4 border-b border-border/50 bg-muted/20 flex flex-wrap items-center justify-between gap-4 cursor-pointer hover:bg-muted/30 transition-colors">
               <div className="flex items-center gap-3">
                 <Avatar className="h-10 w-10 ring-2 ring-background border border-border/50">
                   <AvatarImage src={submission.userAvatar} />
@@ -226,7 +234,7 @@ function SubmissionReview({ submission, submissionFormConfig, onAction }: {
                 </div>
               </div>
 
-              <div className="lg:w-80 flex-shrink-0">
+              {!(readOnly && isPending) && <div className="lg:w-80 flex-shrink-0">
                 <div className={`h-full flex flex-col p-5 rounded-2xl border transition-all duration-500 ${isPending ? 'bg-primary/[0.03] border-primary/20 shadow-sm' : 'bg-emerald-500/[0.03] border-emerald-500/20 shadow-sm flex items-center justify-center'}`}>
                   {isPending ? (
                     <div className="space-y-5 w-full">
@@ -321,7 +329,7 @@ function SubmissionReview({ submission, submissionFormConfig, onAction }: {
                         <Award className="h-10 w-10 text-emerald-500" />
                       </div>
                       <div className="space-y-1">
-                        <p className="text-[10px] font-bold text-emerald-600">Awarded {submission.points} pts</p>
+                        <p className="text-[10px] font-bold text-emerald-600">{submission.status === 'rejected' ? 'Rejected' : `Awarded ${submission.points} pts`}</p>
                       </div>
                       {submission.feedback && (
                         <div className="px-3 py-2 bg-background border rounded-lg">
@@ -331,7 +339,7 @@ function SubmissionReview({ submission, submissionFormConfig, onAction }: {
                     </div>
                   )}
                 </div>
-              </div>
+              </div>}
             </div>
           </CollapsibleContent>
         </Collapsible>
@@ -500,7 +508,7 @@ function EditSprintDialog({ sprint, onSuccess }: { sprint: Sprint; onSuccess?: (
   );
 }
 
-function AddSessionDialog({ sprint, onSuccess, allUsers = mockUsers }: { sprint: Sprint; onSuccess?: () => void; allUsers?: UserType[] }) {
+function AddSessionDialog({ sprint, onSuccess, allUsers }: { sprint: Sprint; onSuccess?: () => void; allUsers: UserType[] }) {
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [uploadingImage, setUploadingImage] = useState(false);
@@ -639,22 +647,25 @@ function AddSessionDialog({ sprint, onSuccess, allUsers = mockUsers }: { sprint:
 // Main SprintsTab Component
 // --------------------------------------------------------------------------
 
-export default function SprintsTab({ isAdmin, isSpeaker, authUser, onRefreshStats }: SprintsTabProps) {
+export default function SprintsTab({ canManage, allUsers, authUser, onRefreshStats }: SprintsTabProps) {
   const [sprints, setSprints] = useState<Sprint[]>([]);
   const [allSubmissions, setAllSubmissions] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [queuePage, setQueuePage] = useState(0);
 
   const fetchSprints = async (silent = false) => {
     if (!silent) setLoading(true);
     try {
       const data = await getSprints();
       setSprints(data);
+      setLoadFailed(false);
       setAllSubmissions(data.flatMap(s => (s.submissions || []).map(sub => ({ ...sub, sprintTitle: s.title, sprintId: s.id }))));
       // Refresh global admin stats if callback provided
       onRefreshStats?.();
     } catch (e) {
       toast.error('Failed to fetch sprints');
-      setSprints(mockSprints);
+      if (!silent) setLoadFailed(true);
     } finally {
       if (!silent) setLoading(false);
     }
@@ -682,7 +693,7 @@ export default function SprintsTab({ isAdmin, isSpeaker, authUser, onRefreshStat
   };
 
   const handleDeleteSprint = async (id: string, title: string) => {
-    if (confirm(`Delete ${title}?`)) {
+    if (await confirmAction({ title: `Delete "${title}"?`, description: "Its submissions are deleted too. This can't be undone.", confirmLabel: 'Delete', destructive: true })) {
       try {
         await deleteSprint(id);
         toast.success('Sprint deleted');
@@ -695,11 +706,42 @@ export default function SprintsTab({ isAdmin, isSpeaker, authUser, onRefreshStat
     return <div className="text-center py-12"><Clock className="h-8 w-8 animate-spin mx-auto mb-4" /><p>Loading sprints...</p></div>;
   }
 
+  if (loadFailed) return <LoadFailed what="The sprints" onRetry={() => fetchSprints()} />;
+
+  // Every sprint's waiting submissions in one list, the longest-waiting first.
+  const queue = allSubmissions
+    .filter(sub => sub.status === 'pending')
+    .sort((a, b) => a.submittedAt.localeCompare(b.submittedAt));
+  const lastQueuePage = Math.max(0, Math.ceil(queue.length / QUEUE_PAGE_SIZE) - 1);
+  const currentQueuePage = Math.min(queuePage, lastQueuePage);
+  const formConfigOf = (sprintId: string) => sprints.find(s => s.id === sprintId)?.submissionFormConfig;
+
   return (
     <div className="space-y-6">
-      <div className="flex justify-between items-center">
-        <h2 className="text-xl font-semibold">Manage Sprints</h2>
-        <CreateSprintDialog onSuccess={() => fetchSprints(true)} />
+      {canManage && queue.length > 0 && (
+        <section aria-labelledby="review-queue-title" className="space-y-4">
+          <h2 id="review-queue-title" className="flex items-center gap-2 text-xl font-semibold">
+            <Clock className="h-5 w-5 text-amber-500" aria-hidden="true" />
+            Waiting for review
+            <Badge variant="destructive">{queue.length}</Badge>
+          </h2>
+          {queue
+            .slice(currentQueuePage * QUEUE_PAGE_SIZE, (currentQueuePage + 1) * QUEUE_PAGE_SIZE)
+            .map(sub => (
+              <SubmissionReview
+                key={sub.id}
+                submission={sub}
+                submissionFormConfig={formConfigOf(sub.sprintId)}
+                onAction={(a, p, f) => handleSubmissionAction(sub.id, sub.sprintId, a, p, f)}
+              />
+            ))}
+          <Pager page={currentQueuePage} pageSize={QUEUE_PAGE_SIZE} total={queue.length} onPageChange={setQueuePage} label="submissions" />
+        </section>
+      )}
+
+      <div className="flex justify-between items-center gap-4">
+        <h2 className="text-xl font-semibold">{canManage ? 'Manage Sprints' : 'Sprints'}</h2>
+        {canManage && <CreateSprintDialog onSuccess={() => fetchSprints(true)} />}
       </div>
 
       <div className="space-y-4">
@@ -719,11 +761,13 @@ export default function SprintsTab({ isAdmin, isSpeaker, authUser, onRefreshStat
                       <span className="flex items-center gap-1"><Calendar className="h-4 w-4" />Submissions: {sprintSubmissions.length}</span>
                     </div>
                   </div>
-                  <div className="flex gap-2">
-                    <AddSessionDialog sprint={sprint} onSuccess={() => fetchSprints(true)} />
+                  <div className="flex flex-wrap gap-2">
+                    {canManage && <AddSessionDialog sprint={sprint} allUsers={allUsers} onSuccess={() => fetchSprints(true)} />}
                     <ViewParticipantsDialog sprint={sprint} />
+                    {canManage && (<>
                     <EditSprintDialog sprint={sprint} onSuccess={() => fetchSprints(true)} />
-                    <Button type="button" variant="destructive" size="sm" onClick={() => handleDeleteSprint(sprint.id, sprint.title)}><Trash2 className="h-4 w-4" /></Button>
+                    <Button type="button" variant="destructive" size="sm" aria-label={`Delete ${sprint.title}`} onClick={() => handleDeleteSprint(sprint.id, sprint.title)}><Trash2 className="h-4 w-4" /></Button>
+                    </>)}
                   </div>
                 </div>
 
@@ -742,10 +786,10 @@ export default function SprintsTab({ isAdmin, isSpeaker, authUser, onRefreshStat
                           {pending.map(sub => (
                             <SubmissionReview 
                               key={sub.id} 
-                              submission={sub} 
-                              onAction={(a, p, f) => {
-                                handleSubmissionAction(sub.id, sub.sprintId, a, p, f);
-                              }} 
+                              submission={sub}
+                              submissionFormConfig={sprint.submissionFormConfig}
+                              readOnly={!canManage}
+                              onAction={(a, p, f) => handleSubmissionAction(sub.id, sub.sprintId, a, p, f)}
                             />
                           ))}
                         </div>
@@ -756,7 +800,7 @@ export default function SprintsTab({ isAdmin, isSpeaker, authUser, onRefreshStat
                         <h4 className="text-sm font-bold mb-4 flex items-center gap-2"><CheckCircle className="h-4 w-4 text-emerald-500" />Reviewed</h4>
                         <div className="space-y-4">
                           {reviewed.map(sub => (
-                            <SubmissionReview key={sub.id} submission={sub} onAction={() => {}} />
+                            <SubmissionReview key={sub.id} submission={sub} submissionFormConfig={sprint.submissionFormConfig} onAction={() => {}} />
                           ))}
                         </div>
                       </div>

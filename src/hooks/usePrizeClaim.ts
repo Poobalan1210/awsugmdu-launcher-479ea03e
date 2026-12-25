@@ -40,6 +40,7 @@ export function usePrizeClaim() {
         prev ? { ...prev, prize: result.prize } : prev,
       );
       queryClient.invalidateQueries({ queryKey: ['all-users'] });
+      queryClient.invalidateQueries({ queryKey: ['leaderboard'] });
       queryClient.invalidateQueries({ queryKey: ['my-orders'] });
       // The header and the store read the points from the signed-in user.
       await refreshUser();

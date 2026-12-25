@@ -27,6 +27,7 @@ import {
   type BuilderSyncState,
   type ImportSummary,
 } from '@/lib/builderCenter';
+import { confirmAction } from '@/lib/confirm';
 
 const MAX_POINTS_SETTING = 100000;
 
@@ -140,11 +141,11 @@ export default function BuilderCenterTab() {
     const next = parsePoints();
     if (!next) return;
     if (next.claimsOpen && !summary?.settings.claimsOpen
-      && !confirm('Open claims? Members will see their suggestions, can claim them and link their Builder Center accounts straight away.')) {
+      && !await confirmAction({ title: 'Open claims?', description: 'Members will see their suggestions, can claim them and link their Builder Center accounts straight away.', confirmLabel: 'Open claims' })) {
       return;
     }
     if (next.linkingOpen && !summary?.settings.linkingOpen && !next.claimsOpen
-      && !confirm(`Open aliases? Members can add their Builder Center alias on their profile, and earn ${next.pointsForLinking.toLocaleString()} points for it.`)) {
+      && !await confirmAction({ title: 'Open aliases?', description: `Members can add their Builder Center alias on their profile, and earn ${next.pointsForLinking.toLocaleString()} points for it.`, confirmLabel: 'Open aliases' })) {
       return;
     }
     setSaving(true);
@@ -165,7 +166,7 @@ export default function BuilderCenterTab() {
   const running = syncRunning(sync);
 
   const handleSync = async () => {
-    if (!confirm('Read the whole Builder Center feed now? It takes about 20 minutes. Linked members get their new articles added automatically.')) return;
+    if (!await confirmAction({ title: 'Read the whole Builder Center feed now?', description: 'It takes about 20 minutes. Linked members get their new articles added automatically.', confirmLabel: 'Start' })) return;
     setStartingSync(true);
     try {
       await startBuilderSync();
@@ -181,7 +182,7 @@ export default function BuilderCenterTab() {
   // ── Unlink ──
   const [unlinking, setUnlinking] = useState<string | null>(null);
   const handleUnlink = async (userId: string, alias: string, name: string | null) => {
-    if (!confirm(`Unlink @${alias} from ${name || 'this member'}? Their articles stay, but new ones won't be added automatically, and another account can link @${alias}.`)) return;
+    if (!await confirmAction({ title: `Unlink @${alias} from ${name || 'this member'}?`, description: `Their articles stay, but new ones won't be added automatically, and another account can link @${alias}.`, confirmLabel: 'Unlink', destructive: true })) return;
     setUnlinking(`${userId}|${alias}`);
     try {
       await adminRemoveBuilderLink(userId, alias);

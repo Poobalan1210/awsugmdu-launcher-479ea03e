@@ -11,13 +11,14 @@ import {
 import {
   BarChart, Bar, LineChart, Line, XAxis, YAxis, CartesianGrid, PieChart, Pie, Cell
 } from 'recharts';
-import { GraduationCap, Calendar, Rocket, Activity, Clock, XCircle } from 'lucide-react';
+import { GraduationCap, Calendar, Rocket, Activity, Clock } from 'lucide-react';
 import { format, parseISO, endOfWeek, endOfMonth, startOfYear, endOfYear, eachWeekOfInterval, eachMonthOfInterval, isWithinInterval, subMonths, subWeeks, subYears } from 'date-fns';
 import { getAllColleges, getAllCollegeTasks, College, CollegeTask } from '@/lib/colleges';
 import { getMeetups } from '@/lib/meetups';
 import { getSprints } from '@/lib/sprints';
 import { Meetup, Sprint } from '@/data/mockData';
 import { useAuth } from '@/contexts/AuthContext';
+import { AccessDenied } from '@/components/common/AccessDenied';
 
 type Period = 'weekly' | 'monthly' | 'yearly';
 
@@ -191,7 +192,7 @@ function CollegeChampsDashboard() {
         </CardContent>
       </Card>
 
-      <div className="grid md:grid-cols-2 gap-6">
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
         {/* College Ranking */}
         <Card className="glass-card">
           <CardHeader><CardTitle className="text-base">Top Colleges by Points</CardTitle></CardHeader>
@@ -603,7 +604,7 @@ function SprintsDashboard() {
         </CardContent>
       </Card>
 
-      <div className="grid md:grid-cols-2 gap-6">
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
         {/* Submission Status */}
         <Card className="glass-card">
           <CardHeader><CardTitle className="text-base">Submission Status</CardTitle></CardHeader>
@@ -648,23 +649,7 @@ export default function Dashboard() {
   const [activeTab, setActiveTab] = useState('champs');
   const isAdmin = user?.role === 'organiser' || user?.role === 'admin';
 
-  if (!isAdmin) {
-    return (
-      <div className="min-h-screen flex flex-col">
-        <Header />
-        <main className="flex-1 container mx-auto px-4 py-8 flex items-center justify-center">
-          <Card className="glass-card max-w-md">
-            <CardContent className="p-8 text-center">
-              <XCircle className="h-12 w-12 mx-auto mb-4 text-destructive" />
-              <h2 className="text-xl font-bold mb-2">Access Denied</h2>
-              <p className="text-muted-foreground">You don't have permission to access this page.</p>
-            </CardContent>
-          </Card>
-        </main>
-        <Footer />
-      </div>
-    );
-  }
+  if (!isAdmin) return <AccessDenied />;
 
   return (
     <div className="min-h-screen flex flex-col">
@@ -679,7 +664,7 @@ export default function Dashboard() {
           </div>
 
           <Tabs value={activeTab} onValueChange={setActiveTab}>
-            <TabsList className="mb-6">
+            <TabsList className="mb-6 h-auto flex-wrap justify-start">
               <TabsTrigger value="champs" className="gap-2">
                 <GraduationCap className="h-4 w-4" />
                 College Champs

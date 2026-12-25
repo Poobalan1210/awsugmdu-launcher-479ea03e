@@ -14,18 +14,20 @@ import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog';
 import { Rocket, Calendar, Users, Github, MessageSquare, Video, Send, Clock, ExternalLink, ChevronRight, CheckCircle, FileText, Upload, X, Share2, Trophy } from 'lucide-react';
 import { toast } from 'sonner';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Sprint, Meetup, Hackathon } from '@/data/mockData';
 import { getHackathonsBySprint } from '@/lib/hackathons';
-import { getSprints, getSprint, registerForSprint, submitWork } from '@/lib/sprints';
-import { getMeetupsBySprint } from '@/lib/meetups';
+import { getSprintSummaries, getSprint, registerForSprint, submitWork, type SprintSummary } from '@/lib/sprints';
+import { getMeetups, getMeetupsBySprint } from '@/lib/meetups';
+import { authHref } from '@/lib/redirect';
 import { uploadFileToS3 } from '@/lib/s3Upload';
 import { format, parseISO } from 'date-fns';
 import { generateSprintSubmissionShare, generateSprintShare } from '@/lib/sharing';
 import { useAuth } from '@/contexts/AuthContext';
 import { DiscussionForum } from '@/components/discussions/DiscussionForum';
 import { ShareButton } from '@/components/common/ShareButton';
-import { matchesSprintSlug } from '@/lib/sprintSlug';
+import { matchesSprintSlug, sprintPath } from '@/lib/sprintSlug';
 
 // Helper to format time with AM/PM
 function formatTime(time: string): string {
@@ -42,29 +44,12 @@ function formatTime(time: string): string {
   return `${displayHours}:${minutes} ${ampm}`;
 }
 
-function SprintCard({ sprint, sessionCount, onSelect }: { sprint: Sprint; sessionCount?: number; onSelect: () => void }) {
-  const [participantCount, setParticipantCount] = useState(sprint.participants || 0);
+const participantsOf = (sprint: Pick<Sprint, 'registeredUsers' | 'participants'>) =>
+  sprint.registeredUsers?.length ?? sprint.participants ?? 0;
 
-  // Fetch participant count only
-  useEffect(() => {
-    const fetchData = async () => {
-      try {
-        // Fetch fresh sprint data to get latest registeredUsers count
-        const { getSprint } = await import('@/lib/sprints');
-        const freshSprint = await getSprint(sprint.id);
-        
-        // Get participant count from registeredUsers array
-        const registeredCount = freshSprint.registeredUsers?.length || 0;
-        setParticipantCount(registeredCount);
-      } catch (error) {
-        console.error('Error fetching sprint data:', error);
-        // Fallback to sprint.participants if API fails
-        setParticipantCount(sprint.participants || 0);
-      }
-    };
-    fetchData();
-  }, [sprint.id, sprint.participants]);
+const countOf = (count: number, noun: string) => `${count} ${noun}${count === 1 ? '' : 's'}`;
 
+function SprintCard({ sprint, sessionCount, onSelect }: { sprint: SprintSummary; sessionCount: number; onSelect: () => void }) {
   return (
     <motion.div
       initial={{ opacity: 0, y: 20 }}
@@ -75,9 +60,10 @@ function SprintCard({ sprint, sessionCount, onSelect }: { sprint: Sprint; sessio
       <Card className="glass-card hover-lift cursor-pointer h-full" onClick={onSelect}>
         <CardContent className="p-6">
           <div className="flex items-start justify-between mb-4">
-            <span className="text-sm text-muted-foreground">
+            <div className="flex items-center gap-2 text-sm text-muted-foreground">
               {format(parseISO(sprint.startDate), 'MMM yyyy')}
-            </span>
+              {sprint.status === 'completed' && <Badge variant="secondary">Ended</Badge>}
+            </div>
             <div onClick={(e) => e.stopPropagation()}>
               <ShareButton
                 data={generateSprintShare(sprint.title, sprint.id)}
@@ -97,11 +83,11 @@ function SprintCard({ sprint, sessionCount, onSelect }: { sprint: Sprint; sessio
           <div className="flex items-center gap-4 text-sm text-muted-foreground mb-4">
             <div className="flex items-center gap-1">
               <Users className="h-4 w-4" />
-              {participantCount}
+              {countOf(participantsOf(sprint), 'participant')}
             </div>
             <div className="flex items-center gap-1">
               <Video className="h-4 w-4" />
-              {sessionCount} sessions
+              {countOf(sessionCount, 'session')}
             </div>
           </div>
           
@@ -512,6 +498,7 @@ function JoinSprintDialog({ sprint, open, onOpenChange, onSuccess }: {
   onSuccess?: () => void;
 }) {
   const { user, isAuthenticated } = useAuth();
+  const navigate = useNavigate();
   const [loading, setLoading] = useState(false);
   const [formData, setFormData] = useState({
     name: user?.name || '',
@@ -536,7 +523,7 @@ function JoinSprintDialog({ sprint, open, onOpenChange, onSuccess }: {
       toast.error('Verification required: Please verify your Meetup membership in your profile first.', {
         action: {
           label: 'Verify Now',
-          onClick: () => window.location.href = '/profile'
+          onClick: () => navigate('/profile')
         }
       });
       return;
@@ -557,8 +544,6 @@ function JoinSprintDialog({ sprint, open, onOpenChange, onSuccess }: {
       if (onSuccess) {
         onSuccess();
       }
-      // Force page reload to refresh all data
-      window.location.reload();
     } catch (error) {
       console.error('Registration error:', error);
       toast.error(error instanceof Error ? error.message : 'Failed to join sprint');
@@ -669,18 +654,28 @@ function JoinSprintDialog({ sprint, open, onOpenChange, onSuccess }: {
 function SprintDetail({ sprint: initialSprint, onBack, defaultTab = 'sessions' }: { sprint: Sprint; onBack: () => void; defaultTab?: string }) {
   const { user, isAuthenticated } = useAuth();
   const [expandedSession, setExpandedSession] = useState<string | null>(null);
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const [joinDialogOpen, setJoinDialogOpen] = useState(false);
   const [sprint, setSprint] = useState<Sprint>(initialSprint);
   const [meetupSessions, setMeetupSessions] = useState<Meetup[]>([]);
   const [loadingMeetups, setLoadingMeetups] = useState(true);
   const [linkedHackathons, setLinkedHackathons] = useState<Hackathon[]>([]);
   const isRegistered = user && sprint.registeredUsers && Array.isArray(sprint.registeredUsers) && sprint.registeredUsers.includes(user.id);
+  const hasEnded = sprint.status === 'completed';
+
+  // Asked before the form opens, not after it is filled in.
+  const openJoin = () => {
+    if (isAuthenticated) setJoinDialogOpen(true);
+    else navigate(authHref('/login', sprintPath(sprint.title, sprint.id)));
+  };
 
   // Refresh sprint data
   const refreshSprint = async () => {
     try {
       const updatedSprint = await getSprint(sprint.id);
       setSprint(updatedSprint);
+      queryClient.invalidateQueries({ queryKey: ['sprint-summaries'] });
     } catch (error) {
       console.error('Error refreshing sprint:', error);
     }
@@ -700,11 +695,9 @@ function SprintDetail({ sprint: initialSprint, onBack, defaultTab = 'sessions' }
     }
   };
 
-  // Update sprint when it changes externally
   useEffect(() => {
-    setSprint(initialSprint);
     fetchMeetupSessions();
-  }, [initialSprint]);
+  }, [sprint.id]);
 
   // Surface any hackathon running under this sprint
   useEffect(() => {
@@ -713,9 +706,9 @@ function SprintDetail({ sprint: initialSprint, onBack, defaultTab = 'sessions' }
       .catch(() => setLinkedHackathons([]));
   }, [sprint.id]);
 
-  // Refresh sprint on mount to get latest data
+  // The list leaves out submissions, so the full sprint is loaded here.
   useEffect(() => {
-    refreshSprint();
+    getSprint(sprint.id).then(setSprint).catch((error) => console.error('Error loading sprint:', error));
   }, [sprint.id]);
 
   return (
@@ -733,7 +726,10 @@ function SprintDetail({ sprint: initialSprint, onBack, defaultTab = 'sessions' }
       </div>
 
       <div className="glass-card p-6 md:p-8 rounded-lg">
-        <h1 className="text-3xl font-bold mb-4">{sprint.title}</h1>
+        <div className="mb-4 flex flex-wrap items-center gap-3">
+          <h1 className="text-3xl font-bold">{sprint.title}</h1>
+          {hasEnded && <Badge variant="secondary">Ended</Badge>}
+        </div>
         <p className="text-muted-foreground mb-6">{sprint.description}</p>
         
         <div className="flex flex-wrap gap-6 text-sm">
@@ -745,7 +741,7 @@ function SprintDetail({ sprint: initialSprint, onBack, defaultTab = 'sessions' }
           </div>
           <div className="flex items-center gap-2">
             <Users className="h-4 w-4 text-primary" />
-            <span>{sprint.participants} participants</span>
+            <span>{countOf(participantsOf(sprint), 'participant')}</span>
           </div>
           {sprint.githubRepo && (
             <a 
@@ -809,7 +805,8 @@ function SprintDetail({ sprint: initialSprint, onBack, defaultTab = 'sessions' }
 
         {/* Sessions Tab */}
         <TabsContent value="sessions">
-          {!isRegistered ? (
+          {/* A finished sprint's sessions are open to everyone. */}
+          {!isRegistered && !hasEnded ? (
             <Card className="glass-card">
               <CardContent className="p-12 text-center">
                 <Rocket className="h-16 w-16 mx-auto mb-4 text-muted-foreground" />
@@ -817,7 +814,7 @@ function SprintDetail({ sprint: initialSprint, onBack, defaultTab = 'sessions' }
                 <p className="text-muted-foreground mb-6">
                   Register to access sessions, discussions, and submit your work
                 </p>
-                <Button size="lg" onClick={() => setJoinDialogOpen(true)} className="gap-2">
+                <Button size="lg" onClick={openJoin} className="gap-2">
                   <Rocket className="h-4 w-4" />
                   Join Sprint
                 </Button>
@@ -911,7 +908,7 @@ function SprintDetail({ sprint: initialSprint, onBack, defaultTab = 'sessions' }
                 <p className="text-muted-foreground mb-6">
                   Register for this sprint to participate in discussions and connect with other learners
                 </p>
-                <Button size="lg" onClick={() => setJoinDialogOpen(true)} className="gap-2">
+                <Button size="lg" onClick={openJoin} className="gap-2">
                   <Rocket className="h-4 w-4" />
                   Join Sprint
                 </Button>
@@ -932,7 +929,7 @@ function SprintDetail({ sprint: initialSprint, onBack, defaultTab = 'sessions' }
                 <p className="text-muted-foreground mb-6">
                   Register for this sprint to submit your projects and earn points
                 </p>
-                <Button size="lg" onClick={() => setJoinDialogOpen(true)} className="gap-2">
+                <Button size="lg" onClick={openJoin} className="gap-2">
                   <Rocket className="h-4 w-4" />
                   Join Sprint
                 </Button>
@@ -949,70 +946,25 @@ function SprintDetail({ sprint: initialSprint, onBack, defaultTab = 'sessions' }
 
 export default function SkillSprint() {
   const { sprintId: routeSprintId } = useParams();
-  const [selectedSprint, setSelectedSprint] = useState<Sprint | null>(null);
-  const [sprints, setSprints] = useState<Sprint[]>([]);
-  const [sprintSessionCounts, setSprintSessionCounts] = useState<Record<string, number>>({});
-  const [loading, setLoading] = useState(true);
-  const [activeTab, setActiveTab] = useState('sessions');
+  const [params] = useSearchParams();
+  const navigate = useNavigate();
 
-  // Handle URL parameters and route params for deep linking
-  useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const slugOrId = routeSprintId || params.get('sprint');
+  const { data: sprints = [], isLoading: loading, isError, refetch } = useQuery({
+    queryKey: ['sprint-summaries'],
+    queryFn: getSprintSummaries,
+  });
+  // Same cache key as the Meetups page. One request covers every sprint's sessions.
+  const { data: meetups = [] } = useQuery({ queryKey: ['meetups'], queryFn: () => getMeetups() });
+  const sessionCount = (sprintId: string) => meetups.filter((m) => m.sprintId === sprintId).length;
 
-    if (slugOrId && sprints.length > 0) {
-      // Try matching by slug first, then fall back to raw ID
-      const sprint = sprints.find(s => matchesSprintSlug(slugOrId, s.title, s.id)) 
-        || sprints.find(s => s.id === slugOrId);
-      if (sprint) {
-        setSelectedSprint(sprint);
-        const postId = params.get('post');
-        const replyId = params.get('reply');
-        if (postId || replyId) {
-          setActiveTab('forum');
-        }
-      } else {
-        // Not found in list — could be a raw ID, try fetching directly
-        getSprint(slugOrId).then(fetchedSprint => {
-          setSelectedSprint(fetchedSprint);
-        }).catch(err => {
-          console.error('Error fetching sprint from URL:', err);
-        });
-      }
-    }
-  }, [sprints, routeSprintId]);
-
-  // Fetch sprints from API
-  useEffect(() => {
-    const fetchSprints = async () => {
-      try {
-        const fetchedSprints = await getSprints();
-        setSprints(fetchedSprints);
-        
-        // Fetch session counts for all sprints at once
-        const sessionCounts: Record<string, number> = {};
-        await Promise.all(
-          fetchedSprints.map(async (sprint) => {
-            try {
-              const meetups = await getMeetupsBySprint(sprint.id);
-              sessionCounts[sprint.id] = meetups.length;
-            } catch (error) {
-              console.error(`Error fetching sessions for sprint ${sprint.id}:`, error);
-              sessionCounts[sprint.id] = 0;
-            }
-          })
-        );
-        setSprintSessionCounts(sessionCounts);
-      } catch (error) {
-        console.error('Error fetching sprints:', error);
-        toast.error('Failed to load sprints');
-        setSprints([]);
-      } finally {
-        setLoading(false);
-      }
-    };
-    fetchSprints();
-  }, []);
+  // The address decides which sprint is open, so shared links and the back
+  // button both work. Older links use ?sprint= or ?id=.
+  const slugOrId = routeSprintId || params.get('sprint') || params.get('id');
+  const selectedSprint = slugOrId
+    ? sprints.find((s) => matchesSprintSlug(slugOrId, s.title, s.id)) || sprints.find((s) => s.id === slugOrId)
+    : undefined;
+  const defaultTab = params.get('post') || params.get('reply') ? 'forum' : 'sessions';
+  const openSprint = (sprint: SprintSummary) => navigate(sprintPath(sprint.title, sprint.id));
 
   const activeSprints = sprints.filter((s) => s.status === 'active');
   const upcomingSprints = sprints.filter((s) => s.status === 'upcoming');
@@ -1028,14 +980,19 @@ export default function SkillSprint() {
             <Clock className="h-8 w-8 animate-spin mx-auto mb-4 text-muted-foreground" />
             <p className="text-muted-foreground">Loading sprints...</p>
           </div>
+        ) : isError ? (
+          <div className="text-center py-12">
+            <p className="text-muted-foreground mb-4">The sprints couldn't be loaded.</p>
+            <Button variant="outline" onClick={() => refetch()}>Try again</Button>
+          </div>
         ) : (
           <AnimatePresence mode="wait">
             {selectedSprint ? (
               <SprintDetail 
-                key="detail"
-                sprint={selectedSprint} 
-                onBack={() => setSelectedSprint(null)}
-                defaultTab={activeTab}
+                key={selectedSprint.id}
+                sprint={{ ...selectedSprint, submissions: [] }}
+                onBack={() => navigate('/skill-sprint')}
+                defaultTab={defaultTab}
               />
             ) : (
               <motion.div
@@ -1079,8 +1036,8 @@ export default function SkillSprint() {
                       >
                         <SprintCard 
                           sprint={sprint}
-                          sessionCount={sprintSessionCounts[sprint.id] || 0}
-                          onSelect={() => setSelectedSprint(sprint)}
+                          sessionCount={sessionCount(sprint.id)}
+                          onSelect={() => openSprint(sprint)}
                         />
                       </motion.div>
                     ))}
@@ -1102,8 +1059,8 @@ export default function SkillSprint() {
                       >
                         <SprintCard 
                           sprint={sprint}
-                          sessionCount={sprintSessionCounts[sprint.id] || 0}
-                          onSelect={() => setSelectedSprint(sprint)}
+                          sessionCount={sessionCount(sprint.id)}
+                          onSelect={() => openSprint(sprint)}
                         />
                       </motion.div>
                     ))}
@@ -1125,8 +1082,8 @@ export default function SkillSprint() {
                       >
                         <SprintCard 
                           sprint={sprint}
-                          sessionCount={sprintSessionCounts[sprint.id] || 0}
-                          onSelect={() => setSelectedSprint(sprint)}
+                          sessionCount={sessionCount(sprint.id)}
+                          onSelect={() => openSprint(sprint)}
                         />
                       </motion.div>
                     ))}

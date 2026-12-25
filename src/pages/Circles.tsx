@@ -19,9 +19,11 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/component
 import { useAuth } from '@/contexts/AuthContext';
 import { getMeetupsByCertificationGroup } from '@/lib/meetups';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { listCircles, joinCircle, postGroupMessage, getCircle, addMessageReply, toggleMessageLike, toggleReplyLike, groupAgentPostsByDigest, updateGroupMessage, updateMessageReply } from '@/lib/circles';
+import { listCircles, joinCircle, postGroupMessage, getCircle, addMessageReply, toggleMessageLike, toggleReplyLike, groupAgentPostsByDigest, updateGroupMessage, updateMessageReply, deleteGroupMessage, deleteMessageReply } from '@/lib/circles';
 import { AddJobDialog } from '@/components/circles/AddJobDialog';
-import { API_BASE_URL } from '@/lib/aws-config';
+import { authHref } from '@/lib/redirect';
+import { confirmAction } from '@/lib/confirm';
+import { memberListQuery } from '@/lib/userProfile';
 import { profilePath } from '@/lib/profileSlug';
 import { markdownToPlainText } from '@/lib/markdown';
 
@@ -117,7 +119,7 @@ function GroupCard({ group, onSelect }: { group: Circle; onSelect: () => void })
         <CardContent>
           <div className="flex items-center gap-2 mb-4 text-sm text-muted-foreground">
             <MessageSquare className="h-4 w-4" />
-            {group.messages.length} {isAgent ? 'updates' : 'messages'}
+            {group.messageCount ?? group.messages.length} {isAgent ? 'updates' : 'messages'}
             {isAgent && lastRunAt ? (
               <>
                 <span className="mx-2">·</span>
@@ -162,10 +164,10 @@ function GroupDetail({ group: initialGroup, onBack }: { group: Circle; onBack: (
   const handledDigestLink = useRef<string | null>(null);
 
   // Fetch fresh group data
-  const { data: group = initialGroup } = useQuery({
+  const { data: group = initialGroup, isPlaceholderData: loadingMessages, isError: messagesFailed } = useQuery({
     queryKey: ['circle', initialGroup.id],
     queryFn: () => getCircle(initialGroup.id),
-    initialData: initialGroup,
+    placeholderData: initialGroup, // The list item, which has no messages
     staleTime: 0, // Always refetch
   });
 
@@ -181,53 +183,12 @@ function GroupDetail({ group: initialGroup, onBack }: { group: Circle; onBack: (
   const canModerate = !!(isOwner || isPlatformAdmin);
   const isJobsCircle = group.agentConfig?.type === 'aws-jobs';
 
-  // Fetch owner details from backend
-  const { data: ownerDetails = [] } = useQuery({
-    queryKey: ['group-owners', group.id],
-    queryFn: async () => {
-      const owners = await Promise.all(
-        group.owners.map(async (ownerId) => {
-          try {
-            const response = await fetch(`${API_BASE_URL}/users/${ownerId}`);
-            if (response.ok) {
-              const userData = await response.json();
-              // API returns user data directly, not wrapped in { user: ... }
-              return userData;
-            }
-          } catch (error) {
-            console.error(`Error fetching owner ${ownerId}:`, error);
-          }
-          return null;
-        })
-      );
-      return owners.filter(Boolean);
-    },
-    staleTime: 300000, // Cache for 5 minutes
-  });
-
-  // Fetch member details from backend
-  const { data: memberDetails = [] } = useQuery({
-    queryKey: ['group-members', group.id],
-    queryFn: async () => {
-      const members = await Promise.all(
-        group.members.map(async (memberId) => {
-          try {
-            const response = await fetch(`${API_BASE_URL}/users/${memberId}`);
-            if (response.ok) {
-              const userData = await response.json();
-              // API returns user data directly, not wrapped in { user: ... }
-              return userData;
-            }
-          } catch (error) {
-            console.error(`Error fetching member ${memberId}:`, error);
-          }
-          return null;
-        })
-      );
-      return members.filter(Boolean);
-    },
-    staleTime: 300000, // Cache for 5 minutes
-  });
+  // Names and photos come from the shared member list.
+  const { data: allMembers = [], isLoading: loadingMembers } = useQuery(memberListQuery);
+  const membersById = new Map(allMembers.map((member) => [member.id, member]));
+  const lookUp = (ids: string[]) => ids.flatMap((id) => membersById.get(id) ?? []);
+  const ownerDetails = lookUp(group.owners);
+  const memberDetails = lookUp(group.members);
 
   // Fetch meetups for this certification group
   const { data: groupMeetups = [] } = useQuery({
@@ -340,7 +301,7 @@ function GroupDetail({ group: initialGroup, onBack }: { group: Circle; onBack: (
     e.preventDefault();
     if (!user) {
       toast.error('Please login to post messages');
-      navigate('/login');
+      navigate(authHref('/login', `/circles?group=${group.id}`));
       return;
     }
     if (!newMessage.trim()) return;
@@ -367,7 +328,7 @@ function GroupDetail({ group: initialGroup, onBack }: { group: Circle; onBack: (
   const handleSendReply = async (messageId: string) => {
     if (!user) {
       toast.error('Please login to reply');
-      navigate('/login');
+      navigate(authHref('/login', `/circles?group=${group.id}`));
       return;
     }
     if (!replyContent.trim()) return;
@@ -596,7 +557,7 @@ function GroupDetail({ group: initialGroup, onBack }: { group: Circle; onBack: (
           <Button className="mt-6" onClick={async () => {
             if (!user) {
               toast.error('Please login to join groups');
-              navigate('/login');
+              navigate(authHref('/login', `/circles?group=${group.id}`));
               return;
             }
             try {
@@ -674,7 +635,7 @@ function GroupDetail({ group: initialGroup, onBack }: { group: Circle; onBack: (
               ) : (
                 <div className="p-4 rounded-lg bg-muted/50 text-center">
                   <p className="text-muted-foreground mb-3">Please login to post messages</p>
-                  <Button onClick={() => navigate('/login')}>Login to Post</Button>
+                  <Button onClick={() => navigate(authHref('/login', `/circles?group=${group.id}`))}>Login to Post</Button>
                 </div>
               )}
 
@@ -782,7 +743,13 @@ function GroupDetail({ group: initialGroup, onBack }: { group: Circle; onBack: (
                 )}
               </div>
 
-              {group.messages.length === 0 && (
+              {(loadingMessages || (messagesFailed && group.messages.length === 0)) && (
+                <p className="py-12 text-center text-muted-foreground" role="status">
+                  {loadingMessages ? 'Loading messages…' : "Messages couldn't be loaded. Refresh the page to try again."}
+                </p>
+              )}
+
+              {!loadingMessages && !messagesFailed && group.messages.length === 0 && (
                 <div className="text-center py-12">
                   <MessageSquare className="h-12 w-12 text-muted-foreground mx-auto mb-4" />
                   <p className="text-muted-foreground">No messages yet. Start the conversation!</p>
@@ -921,18 +888,21 @@ function GroupDetail({ group: initialGroup, onBack }: { group: Circle; onBack: (
             <CardContent>
               <div className="space-y-2">
                 {/* Owners first */}
-                {ownerDetails.map((owner) => owner && (
+                {loadingMembers && (
+                  <p className="py-6 text-center text-sm text-muted-foreground" role="status">Loading members…</p>
+                )}
+                {ownerDetails.map((owner) => (
                   <div 
-                    key={owner.userId}
+                    key={owner.id}
                     className="flex items-center gap-3 p-3 rounded-lg bg-amber-500/5 border border-amber-500/20"
                   >
                     <Avatar className="h-10 w-10">
-                      <AvatarImage src={owner.avatar || owner.profilePicture} alt={owner.name} />
+                      <AvatarImage src={owner.avatar} alt={owner.name} />
                       <AvatarFallback>{owner.name?.charAt(0) || 'U'}</AvatarFallback>
                     </Avatar>
                     <div className="flex-1">
                       <Link 
-                        to={profilePath(owner.name, owner.userId)}
+                        to={profilePath(owner.name, owner.id)}
                         className="font-medium hover:text-primary transition-colors"
                       >
                         {owner.name}
@@ -948,20 +918,19 @@ function GroupDetail({ group: initialGroup, onBack }: { group: Circle; onBack: (
                   </div>
                 ))}
                 {/* Regular members */}
-                {memberDetails.filter(member => member && !group.owners.includes(member.userId)).map((member) => {
-                  if (!member) return null;
+                {memberDetails.filter(member => !group.owners.includes(member.id)).map((member) => {
                   return (
                     <div 
-                      key={member.userId}
+                      key={member.id}
                       className="flex items-center gap-3 p-3 rounded-lg hover:bg-muted/50 transition-colors"
                     >
                       <Avatar className="h-10 w-10">
-                        <AvatarImage src={member.avatar || member.profilePicture} alt={member.name} />
+                        <AvatarImage src={member.avatar} alt={member.name} />
                         <AvatarFallback>{member.name?.charAt(0) || 'U'}</AvatarFallback>
                       </Avatar>
                       <div className="flex-1">
                         <Link 
-                          to={profilePath(member.name, member.userId)}
+                          to={profilePath(member.name, member.id)}
                           className="font-medium hover:text-primary transition-colors"
                         >
                           {member.name}
@@ -1059,24 +1028,44 @@ function MessageCard({
     return new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
   });
 
-  const handleDelete = () => {
-    if (confirm('Are you sure you want to delete this message?')) {
+  const handleDelete = async () => {
+    const confirmed = await confirmAction({
+      title: 'Delete this message?',
+      description: 'Its replies are deleted too. This can\'t be undone.',
+      confirmLabel: 'Delete',
+      destructive: true,
+    });
+    if (!confirmed) return;
+    try {
+      await deleteGroupMessage(groupId, message.id);
+      await refreshCircle();
       toast.success('Message deleted');
-      // TODO: Call API to delete message
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Failed to delete message');
     }
   };
 
-  const handleDeleteReply = (replyId: string) => {
-    if (confirm('Are you sure you want to delete this reply?')) {
+  const handleDeleteReply = async (replyId: string) => {
+    const confirmed = await confirmAction({
+      title: 'Delete this reply?',
+      description: "This can't be undone.",
+      confirmLabel: 'Delete',
+      destructive: true,
+    });
+    if (!confirmed) return;
+    try {
+      await deleteMessageReply(groupId, message.id, replyId);
+      await refreshCircle();
       toast.success('Reply deleted');
-      // TODO: Call API to delete reply
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Failed to delete reply');
     }
   };
 
   const handleLike = async () => {
     if (!currentUserId) {
       toast.error('Please login to like messages');
-      navigate('/login');
+      navigate(authHref('/login', `/circles?group=${groupId}`));
       return;
     }
     
@@ -1171,7 +1160,7 @@ function MessageCard({
                 onClick={() => {
                   if (!currentUserId) {
                     toast.error('Please login to reply');
-                    navigate('/login');
+                    navigate(authHref('/login', `/circles?group=${groupId}`));
                     return;
                   }
                   setReplyingTo(replyingTo === message.id ? null : message.id);
@@ -1265,7 +1254,7 @@ function MessageCard({
                     const handleReplyLike = async () => {
                       if (!currentUserId) {
                         toast.error('Please login to like replies');
-                        navigate('/login');
+                        navigate(authHref('/login', `/circles?group=${groupId}`));
                         return;
                       }
                       
@@ -1360,12 +1349,9 @@ function MessageCard({
 }
 
 export default function Circles() {
-  const [searchParams] = useSearchParams();
-  const messageId = searchParams.get('message');
-  const replyId = searchParams.get('reply');
+  const [searchParams, setSearchParams] = useSearchParams();
   const groupId = searchParams.get('group');
   
-  const [selectedGroup, setSelectedGroup] = useState<Circle | null>(null);
 
   // Anchor for the "Explore Circles" CTA so it scrolls down to the listings.
   const circlesListRef = useRef<HTMLDivElement>(null);
@@ -1380,15 +1366,13 @@ export default function Circles() {
     staleTime: 60000, // Cache for 1 minute
   });
 
-  // If there's a group ID in the URL, open that group
-  useEffect(() => {
-    if (groupId && allGroups.length > 0 && !selectedGroup) {
-      const group = allGroups.find(g => g.id === groupId);
-      if (group) {
-        setSelectedGroup(group);
-      }
-    }
-  }, [groupId, allGroups, selectedGroup]);
+  // The address decides which circle is open, so shared links and the back
+  // button both work.
+  const selectedGroup = groupId ? allGroups.find((g) => g.id === groupId) : undefined;
+  const openGroup = (group: Circle) => {
+    setSearchParams({ group: group.id });
+    window.scrollTo({ top: 0, behavior: 'instant' });
+  };
 
   // AI-Curated circles get their own section so newcomers immediately see they're
   // automated. A circle counts as AI-curated if it's categorized "AI-Curated" or
@@ -1412,9 +1396,9 @@ export default function Circles() {
         <AnimatePresence mode="wait">
           {selectedGroup ? (
             <GroupDetail 
-              key="detail"
+              key={selectedGroup.id}
               group={selectedGroup} 
-              onBack={() => setSelectedGroup(null)} 
+              onBack={() => setSearchParams({})}
             />
           ) : (
             <motion.div
@@ -1516,7 +1500,7 @@ export default function Circles() {
                       >
                         <GroupCard
                           group={group}
-                          onSelect={() => setSelectedGroup(group)}
+                          onSelect={() => openGroup(group)}
                         />
                       </motion.div>
                     ))}
@@ -1538,7 +1522,7 @@ export default function Circles() {
                       >
                         <GroupCard 
                           group={group} 
-                          onSelect={() => setSelectedGroup(group)}
+                          onSelect={() => openGroup(group)}
                         />
                       </motion.div>
                     ))}

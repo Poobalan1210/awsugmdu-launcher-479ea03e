@@ -2595,6 +2595,12 @@ resource "aws_api_gateway_deployment" "api" {
 
   rest_api_id = aws_api_gateway_rest_api.api.id
   stage_name  = var.environment
+
+  # Put the new release live before removing the old one. Otherwise each deploy
+  # deletes the stage first, which takes the API offline and drops its throttle.
+  lifecycle {
+    create_before_destroy = true
+  }
 }
 
 # Throttle every method on the stage. Without it the only limit was the

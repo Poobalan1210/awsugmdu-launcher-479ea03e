@@ -32,16 +32,18 @@ resource "aws_lambda_function" "circle_digest" {
   role             = aws_iam_role.circle_digest.arn
   handler          = "index.handler"
   source_code_hash = data.archive_file.circle_digest.output_base64sha256
-  runtime          = "nodejs20.x"
+  runtime          = local.node_runtime
+  publish          = true
   # Each agent call hits live RSS + a Bedrock model; allow for several due
   # circles per run.
   timeout     = 300
   memory_size = 256
 
   environment {
-    variables = {
-      CIRCLES_TABLE_NAME = aws_dynamodb_table.certification_groups.name
-    }
+    variables = merge(local.data_move_env, {
+      CIRCLES_TABLE_NAME         = aws_dynamodb_table.certification_groups.name
+      COMMUNITY_POSTS_TABLE_NAME = aws_dynamodb_table.community_posts.name
+    })
   }
 
   tags = {
@@ -80,11 +82,19 @@ resource "aws_iam_role_policy" "circle_digest_dynamodb" {
 
   policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [{
-      Effect   = "Allow"
-      Action   = ["dynamodb:Scan", "dynamodb:GetItem", "dynamodb:UpdateItem"]
-      Resource = [aws_dynamodb_table.certification_groups.arn]
-    }]
+    Statement = [
+      {
+        Effect   = "Allow"
+        Action   = ["dynamodb:Scan", "dynamodb:GetItem", "dynamodb:UpdateItem"]
+        Resource = [aws_dynamodb_table.certification_groups.arn]
+      },
+      {
+        # Its posts, once messages have their own table.
+        Effect   = "Allow"
+        Action   = concat(local.read_actions, local.write_actions)
+        Resource = [aws_dynamodb_table.community_posts.arn, "${aws_dynamodb_table.community_posts.arn}/index/*"]
+      },
+    ]
   })
 }
 
@@ -98,7 +108,8 @@ resource "aws_iam_role_policy" "circle_digest_agentcore" {
     Statement = [{
       Effect = "Allow"
       Action = "bedrock-agentcore:InvokeAgentRuntime"
-      Resource = concat(
+      # IAM needs at least one, so with no agents this names one that can't exist.
+      Resource = length(var.agent_runtime_arns) == 0 ? ["arn:aws:bedrock-agentcore:us-east-1:000000000000:runtime/none"] : concat(
         var.agent_runtime_arns,
         [for arn in var.agent_runtime_arns : "${arn}/*"]
       )
@@ -129,7 +140,7 @@ resource "aws_iam_role_policy" "circle_digest_scheduler_invoke" {
     Statement = [{
       Effect   = "Allow"
       Action   = "lambda:InvokeFunction"
-      Resource = aws_lambda_function.circle_digest.arn
+      Resource = [aws_lambda_function.circle_digest.arn, "${aws_lambda_function.circle_digest.arn}:*"]
     }]
   })
 }
@@ -148,7 +159,7 @@ resource "aws_scheduler_schedule" "circle_digest_hourly" {
   schedule_expression_timezone = "UTC"
 
   target {
-    arn      = aws_lambda_function.circle_digest.arn
+    arn      = aws_lambda_alias.live["circle-digest"].arn
     role_arn = aws_iam_role.circle_digest_scheduler.arn
   }
 }

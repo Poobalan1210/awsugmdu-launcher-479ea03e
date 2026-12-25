@@ -26,7 +26,7 @@ import {
   Hackathon, HackathonPerson, HackathonResource, HackathonResourceType,
   HackathonStatus, HackathonSubmission, HackathonTeam, SubmissionField,
   Sprint, User as UserType,
-} from '@/data/mockData';
+} from '@/lib/types';
 import {
   getHackathons, createHackathon, updateHackathon, deleteHackathon,
   getHackathonTeams, getHackathonSubmissions, reviewHackathonSubmission,

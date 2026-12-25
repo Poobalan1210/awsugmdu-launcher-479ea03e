@@ -6,7 +6,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import { CheckCircle, Loader2, MessageSquareHeart, Star } from 'lucide-react';
-import { Meetup, MeetupFeedback } from '@/data/mockData';
+import { Meetup, MeetupFeedback } from '@/lib/types';
 import { useAuth } from '@/contexts/AuthContext';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { getMyMeetupFeedback, submitMeetupFeedback } from '@/lib/meetupFeedback';

@@ -30,7 +30,8 @@ const {
 } = require('@aws-sdk/lib-dynamodb');
 const crypto = require('crypto');
 const { handleOgBadge } = require('./og-proxy');
-const { withVerifiedAuth, callerId, callerIsAdmin } = require('./verify-auth');
+const { withAccess } = require('./shared/access');
+const { callerId, callerIsAdmin } = require('./shared/verify-auth');
 const { renderBadgeSvg, bakeSvg } = require('./render/badge-template');
 const { sendEmail, renderEmail } = require('./shared/email');
 
@@ -682,4 +683,4 @@ const handleRequest = async (event) => {
   return json(404, { error: 'Not found' });
 };
 
-exports.handler = withVerifiedAuth(handleRequest);
+exports.handler = withAccess('badges', handleRequest);

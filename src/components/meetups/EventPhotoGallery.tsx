@@ -1,6 +1,6 @@
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Camera, FileText } from 'lucide-react';
-import { Meetup } from '@/data/mockData';
+import { Meetup } from '@/lib/types';
 
 interface EventPhotoGalleryProps {
   meetup: Meetup;

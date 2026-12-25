@@ -17,3 +17,9 @@ lambda/*/*.zip
 
 # Terraform plan files
 tfplan
+
+# Built from the function folders on every plan
+lambda/*.zip
+
+# Account numbers and settings for other environments
+backend/staging.hcl

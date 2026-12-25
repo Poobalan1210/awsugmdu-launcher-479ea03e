@@ -11,7 +11,7 @@
  */
 
 import { callApi } from './api';
-import { Badge, BadgeCriteria, mockBadges } from '@/data/mockData';
+import { Badge, BadgeCriteria } from '@/lib/types';
 
 export interface BadgeListResponse {
   badges: Badge[];
@@ -29,15 +29,9 @@ export interface CreateBadgeData {
   criteria: BadgeCriteria;
 }
 
-/** Fetch all badges from the API. Falls back to mockBadges if API is unavailable. */
+/** Every badge. Throws if they can't be loaded. */
 export async function getBadges(): Promise<Badge[]> {
-  try {
-    const res = await callApi<BadgeListResponse>('/badges');
-    return res.badges || [];
-  } catch (err) {
-    console.warn('Failed to fetch badges from API, using mock data:', err);
-    return mockBadges;
-  }
+  return (await callApi<BadgeListResponse>('/badges')).badges ?? [];
 }
 
 /** Create a new badge. Returns the created badge. */

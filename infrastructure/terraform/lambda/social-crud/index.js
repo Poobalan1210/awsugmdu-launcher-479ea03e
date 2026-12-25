@@ -26,7 +26,8 @@ const {
   DynamoDBDocumentClient, GetCommand, PutCommand, DeleteCommand, QueryCommand, ScanCommand,
 } = require('@aws-sdk/lib-dynamodb');
 const { LambdaClient, InvokeCommand } = require('@aws-sdk/client-lambda');
-const { withVerifiedAuth, callerIsAdmin, hasAdminRole } = require('./verify-auth');
+const { withAccess } = require('./shared/access');
+const { callerIsAdmin, hasAdminRole } = require('./shared/verify-auth');
 const { sendEmail, renderEmail, APP_URL } = require('./shared/email');
 const { ADMIN_EMAILS, leadEmails } = require('./leads');
 const {
@@ -315,5 +316,5 @@ async function handleRequest(event) {
   }
 }
 
-exports.handler = withVerifiedAuth(handleRequest);
+exports.handler = withAccess('social', handleRequest);
 exports.handleRequest = handleRequest; // for tests, which supply verifiedClaims themselves

@@ -1,7 +1,8 @@
 const { DynamoDBClient } = require('@aws-sdk/client-dynamodb');
-const { DynamoDBDocumentClient, PutCommand, GetCommand, ScanCommand } = require('@aws-sdk/lib-dynamodb');
-const { authorize, createUnauthorizedResponse } = require('./shared/auth');
-const { withVerifiedAuth, callerIsAdmin } = require('./verify-auth');
+const { DynamoDBDocumentClient, GetCommand, UpdateCommand } = require('@aws-sdk/lib-dynamodb');
+const { withAccess } = require('./shared/access');
+const { callerId, callerIsAdmin } = require('./shared/verify-auth');
+const { scanAll } = require('./shared/db');
 
 const client = new DynamoDBClient({ region: process.env.AWS_REGION });
 const docClient = DynamoDBDocumentClient.from(client);
@@ -41,27 +42,7 @@ const handleRequest = async (event) => {
     };
   }
   
-  // Skip authorization for GET requests (read-only operations)
-  if (event.httpMethod !== 'GET') {
-    // Authorize request
-    const authResult = await authorize(event, USERS_TABLE, callerIsAdmin);
-    if (!authResult.authorized) {
-      return createUnauthorizedResponse(authResult.error, getCorsHeaders());
-    }
-    
-    // Awarding points and assigning roles are organiser-only, whatever the
-    // role table maps (an unmapped route used to fall through as allowed).
-    if (!(await callerIsAdmin(event))) {
-      return createUnauthorizedResponse('Only organisers can do that.', getCorsHeaders());
-    }
-
-    // Add user context to event
-    event.userContext = {
-      userId: authResult.userId,
-      roles: authResult.roles,
-    };
-  }
-  
+  // Who may call each route is in shared/access.js.
   try {
     const method = event.httpMethod;
     const path = event.path || event.requestContext?.path || '';
@@ -78,7 +59,7 @@ const handleRequest = async (event) => {
       return await getAllUserRoles();
     } else if (method === 'GET' && routeParts[0] === 'users' && routeParts[2] === 'roles') {
       // GET /users/{userId}/roles - Get roles for specific user
-      return await getUserRoles(routeParts[1]);
+      return await getUserRoles(routeParts[1], event);
     } else if (method === 'POST' && routeParts[0] === 'users' && routeParts[1] === 'roles') {
       // POST /users/roles - Assign role to user
       return await assignRole(event);
@@ -98,140 +79,87 @@ const handleRequest = async (event) => {
   }
 };
 
-/**
- * Read every user. A single Scan stops at 1 MB of data, and the users table is
- * past that, so roles held by members beyond the first page were missing from
- * the members tab and could not be removed ("Role not found").
- */
-async function scanAllUsers() {
-  const items = [];
-  let ExclusiveStartKey;
-  do {
-    const page = await docClient.send(new ScanCommand({ TableName: USERS_TABLE, ExclusiveStartKey }));
-    items.push(...(page.Items || []));
-    ExclusiveStartKey = page.LastEvaluatedKey;
-  } while (ExclusiveStartKey);
-  return items;
+async function readUser(userId) {
+  return (await docClient.send(new GetCommand({ TableName: USERS_TABLE, Key: { userId }, ConsistentRead: true }))).Item || null;
 }
+const scanRoles = () => scanAll(docClient, {
+  TableName: USERS_TABLE,
+  FilterExpression: 'attribute_exists(#roles)',
+  ProjectionExpression: 'userId, #roles',
+  ExpressionAttributeNames: { '#roles': 'roles' },
+});
 
 // Get all role assignments
 async function getAllUserRoles() {
-  const users = await scanAllUsers();
-  const allRoles = [];
-  
-  // Extract roles from all users
-  for (const user of users) {
-    if (user.roles && Array.isArray(user.roles)) {
-      allRoles.push(...user.roles);
-    }
-  }
-  
-  return createResponse(200, { roles: allRoles });
+  const users = await scanRoles();
+  return createResponse(200, { roles: users.flatMap((u) => (Array.isArray(u.roles) ? u.roles : [])) });
 }
 
-// Get roles for a specific user
-async function getUserRoles(userId) {
-  const result = await docClient.send(new GetCommand({
-    TableName: USERS_TABLE,
-    Key: { userId }
-  }));
-  
-  if (!result.Item) {
-    return createResponse(404, { error: 'User not found' });
-  }
-  
-  const roles = result.Item.roles || [];
-  return createResponse(200, { roles });
+// A member's roles. Who assigned them is for that member and organisers.
+async function getUserRoles(userId, event) {
+  const user = await readUser(userId);
+  if (!user) return createResponse(404, { error: 'User not found' });
+  const roles = Array.isArray(user.roles) ? user.roles : [];
+  if (callerId(event) === userId || (await callerIsAdmin(event))) return createResponse(200, { roles });
+  return createResponse(200, { roles: roles.map((r) => ({ userId, role: typeof r === 'string' ? r : r?.role })) });
 }
 
-// Assign role to user
+// Give a member a role. Only the roles list is written, so nothing else that
+// changed on the profile meanwhile (points, say) is put back to an old value.
 async function assignRole(event) {
-  const body = typeof event.body === 'string' ? JSON.parse(event.body) : event.body;
-  const { userId, role, assignedBy } = body;
-  
-  if (!userId || !role || !assignedBy) {
-    return createResponse(400, { error: 'Missing required fields: userId, role, assignedBy' });
-  }
-  
-  // Validate role
+  const { userId, role } = (typeof event.body === 'string' ? JSON.parse(event.body) : event.body) || {};
+  if (!userId || !role) return createResponse(400, { error: 'Missing required fields: userId, role' });
   const validRoles = ['member', 'volunteer', 'organiser', 'champ', 'cloud_club_captain', 'speaker', 'mentor', 'judge', 'social_media', 'admin'];
-  if (!validRoles.includes(role)) {
-    return createResponse(400, { error: 'Invalid role' });
-  }
-  
-  // Get user
-  const userResult = await docClient.send(new GetCommand({
-    TableName: USERS_TABLE,
-    Key: { userId }
-  }));
-  
-  if (!userResult.Item) {
-    return createResponse(404, { error: 'User not found' });
-  }
-  
-  const user = userResult.Item;
-  const roles = user.roles || [];
-  
-  // Check if user already has this role
-  const existingRole = roles.find(r => r.role === role);
-  if (existingRole) {
-    return createResponse(200, { 
-      role: existingRole,
-      message: 'User already has this role'
-    });
-  }
-  
-  // Create new role assignment
+  if (!validRoles.includes(role)) return createResponse(400, { error: 'Invalid role' });
+
+  const now = new Date().toISOString();
   const newRole = {
-    id: `role-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`,
-    userId,
-    role,
-    assignedAt: new Date().toISOString(),
-    assignedBy
+    id: `role-${Date.now()}-${Math.random().toString(36).slice(2, 11)}`,
+    userId, role, assignedAt: now, assignedBy: callerId(event),
   };
-  
-  roles.push(newRole);
-  
-  // Update user with new role
-  await docClient.send(new PutCommand({
-    TableName: USERS_TABLE,
-    Item: {
-      ...user,
-      roles,
-      updatedAt: new Date().toISOString()
-    }
-  }));
-  
-  return createResponse(201, { role: newRole });
-}
-
-// Remove role from user
-async function removeRole(roleId) {
-  // Scan all users to find the one with this role
-  const users = await scanAllUsers();
-  
-  for (const user of users) {
-    if (user.roles && Array.isArray(user.roles)) {
-      const roleIndex = user.roles.findIndex(r => r.id === roleId);
-      if (roleIndex !== -1) {
-        // Remove the role
-        user.roles.splice(roleIndex, 1);
-        
-        // Update user
-        await docClient.send(new PutCommand({
-          TableName: USERS_TABLE,
-          Item: {
-            ...user,
-            updatedAt: new Date().toISOString()
-          }
-        }));
-        
-        return createResponse(200, { message: 'Role removed successfully' });
-      }
+  for (let attempt = 1; ; attempt += 1) {
+    const user = await readUser(userId);
+    if (!user) return createResponse(404, { error: 'User not found' });
+    const roles = user.roles || [];
+    const existing = roles.find((r) => r.role === role);
+    if (existing) return createResponse(200, { role: existing, message: 'User already has this role' });
+    try {
+      await docClient.send(new UpdateCommand({
+        TableName: USERS_TABLE,
+        Key: { userId },
+        UpdateExpression: 'SET #roles = list_append(if_not_exists(#roles, :empty), :new), updatedAt = :now',
+        ConditionExpression: 'attribute_exists(userId) AND (attribute_not_exists(#roles) OR size(#roles) = :count)',
+        ExpressionAttributeNames: { '#roles': 'roles' },
+        ExpressionAttributeValues: { ':empty': [], ':new': [newRole], ':now': now, ':count': roles.length },
+      }));
+      return createResponse(201, { role: newRole });
+    } catch (error) {
+      if (error.name !== 'ConditionalCheckFailedException' || attempt >= 10) throw error;
     }
   }
-  
-  return createResponse(404, { error: 'Role not found' });
 }
 
-exports.handler = withVerifiedAuth(handleRequest);
+// Take a role away
+async function removeRole(roleId) {
+  const holder = (await scanRoles()).find((u) => Array.isArray(u.roles) && u.roles.some((r) => r.id === roleId));
+  if (!holder) return createResponse(404, { error: 'Role not found' });
+  for (let attempt = 1; ; attempt += 1) {
+    const index = ((await readUser(holder.userId))?.roles || []).findIndex((r) => r.id === roleId);
+    if (index === -1) return createResponse(200, { message: 'Role removed successfully' });
+    try {
+      await docClient.send(new UpdateCommand({
+        TableName: USERS_TABLE,
+        Key: { userId: holder.userId },
+        UpdateExpression: `SET updatedAt = :now REMOVE #roles[${index}]`,
+        ConditionExpression: `#roles[${index}].id = :id`,
+        ExpressionAttributeNames: { '#roles': 'roles' },
+        ExpressionAttributeValues: { ':now': new Date().toISOString(), ':id': roleId },
+      }));
+      return createResponse(200, { message: 'Role removed successfully' });
+    } catch (error) {
+      if (error.name !== 'ConditionalCheckFailedException' || attempt >= 10) throw error;
+    }
+  }
+}
+
+exports.handler = withAccess('user-roles', handleRequest);

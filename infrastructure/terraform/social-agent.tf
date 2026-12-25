@@ -21,7 +21,7 @@ data "archive_file" "social_agent" {
     for_each = toset(concat(
       ["social-agent/agent.js", "social-agent/facts.js", "social-agent/draft.js"],
       [for f in fileset("${path.module}/lambda", "social-agent/knowledge/*") : f],
-      ["social-crud/rules.js", "social-crud/leads.js", "social-crud/verify-auth.js", "social-crud/shared/email.js"],
+      ["social-crud/rules.js", "social-crud/leads.js", "social-crud/shared/verify-auth.js", "social-crud/shared/email.js"],
     ))
     content {
       filename = source.value
@@ -36,7 +36,8 @@ resource "aws_lambda_function" "social_agent" {
   role             = aws_iam_role.social_agent.arn
   handler          = "social-agent/agent.handler"
   source_code_hash = data.archive_file.social_agent.output_base64sha256
-  runtime          = "nodejs20.x"
+  runtime          = local.node_runtime
+  publish          = true
   # An in-person event is 14 texts, each around 10 seconds, four at a time.
   timeout     = 900
   memory_size = 256
@@ -48,8 +49,8 @@ resource "aws_lambda_function" "social_agent" {
       MEETUPS_TABLE_NAME      = aws_dynamodb_table.meetups.name
       USERS_TABLE_NAME        = aws_dynamodb_table.users.name
       ADMIN_EMAILS            = var.admin_emails
-      SES_FROM_EMAIL          = "info@awsugmdu.in"
-      APP_URL                 = "https://www.awsugmdu.in"
+      SES_FROM_EMAIL          = var.email_from
+      APP_URL                 = var.app_url
       # verify-auth.js, which holds the organiser rule, expects these.
       COGNITO_USER_POOL_ID = aws_cognito_user_pool.user_pool.id
       COGNITO_CLIENT_ID    = aws_cognito_user_pool_client.web_client.id
@@ -70,7 +71,7 @@ resource "aws_cloudwatch_log_group" "social_agent_logs" {
 # ignores changes no post mentions, such as registrations.
 resource "aws_lambda_event_source_mapping" "social_agent_meetups" {
   event_source_arn       = aws_dynamodb_table.meetups.stream_arn
-  function_name          = aws_lambda_function.social_agent.arn
+  function_name          = aws_lambda_alias.live["social-agent"].arn
   starting_position      = "LATEST"
   batch_size             = 1
   maximum_retry_attempts = 2
@@ -150,7 +151,7 @@ resource "aws_iam_role_policy" "social_agent" {
         Action   = "ses:SendEmail"
         Resource = "*"
         Condition = {
-          StringEquals = { "ses:FromAddress" = "info@awsugmdu.in" }
+          StringEquals = { "ses:FromAddress" = var.email_from }
         }
       },
     ]

@@ -1,5 +1,5 @@
 import { callApi } from './api';
-import { Sprint, Session, Submission, SubmissionField } from '@/data/mockData';
+import { Sprint, Session, Submission, SubmissionField } from '@/lib/types';
 
 export interface CreateSprintData {
   title: string;

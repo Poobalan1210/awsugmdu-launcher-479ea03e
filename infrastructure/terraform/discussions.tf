@@ -53,53 +53,22 @@ data "archive_file" "discussions_crud" {
 resource "aws_lambda_function" "discussions_crud" {
   filename         = data.archive_file.discussions_crud.output_path
   function_name    = "${var.project_name}-discussions-crud"
-  role             = aws_iam_role.lambda_execution.arn
+  role             = aws_iam_role.lambda["discussions-crud"].arn
   handler          = "index.handler"
   source_code_hash = data.archive_file.discussions_crud.output_base64sha256
-  runtime          = "nodejs20.x"
+  runtime          = local.node_runtime
+  publish          = true
   timeout          = 30
 
   environment {
-    variables = {
-      # Read by verify-auth.js to check sign-in tokens and organiser access.
-      COGNITO_USER_POOL_ID   = aws_cognito_user_pool.user_pool.id
-      COGNITO_CLIENT_ID      = aws_cognito_user_pool_client.web_client.id
-      USERS_TABLE_NAME       = aws_dynamodb_table.users.name
-      ADMIN_EMAILS           = var.admin_emails
-      DISCUSSIONS_TABLE_NAME = aws_dynamodb_table.discussions.name
-    }
+    variables = local.lambda_env["discussions-crud"]
   }
 
   tags = {
     Name = "${var.project_name}-discussions-crud"
   }
-}
 
-# Update IAM Policy for Lambda to access Discussions DynamoDB table
-resource "aws_iam_role_policy" "lambda_discussions_dynamodb" {
-  name = "${var.project_name}-lambda-discussions-dynamodb-policy"
-  role = aws_iam_role.lambda_execution.id
-
-  policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [
-      {
-        Effect = "Allow"
-        Action = [
-          "dynamodb:PutItem",
-          "dynamodb:GetItem",
-          "dynamodb:UpdateItem",
-          "dynamodb:DeleteItem",
-          "dynamodb:Query",
-          "dynamodb:Scan"
-        ]
-        Resource = [
-          aws_dynamodb_table.discussions.arn,
-          "${aws_dynamodb_table.discussions.arn}/index/*"
-        ]
-      }
-    ]
-  })
+  depends_on = [aws_iam_role_policy.lambda]
 }
 
 # API Gateway Resources for Discussions
@@ -276,7 +245,7 @@ resource "aws_api_gateway_integration" "discussions_get_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.discussions_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["discussions-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "discussions_post_lambda" {
@@ -286,7 +255,7 @@ resource "aws_api_gateway_integration" "discussions_post_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.discussions_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["discussions-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "discussions_options_lambda" {
@@ -338,7 +307,7 @@ resource "aws_api_gateway_integration" "discussions_id_get_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.discussions_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["discussions-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "discussions_id_put_lambda" {
@@ -348,7 +317,7 @@ resource "aws_api_gateway_integration" "discussions_id_put_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.discussions_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["discussions-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "discussions_id_delete_lambda" {
@@ -358,7 +327,7 @@ resource "aws_api_gateway_integration" "discussions_id_delete_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.discussions_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["discussions-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "discussions_id_options_lambda" {
@@ -406,7 +375,7 @@ resource "aws_api_gateway_integration" "discussions_id_replies_post_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.discussions_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["discussions-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "discussions_id_replies_options_lambda" {
@@ -454,7 +423,7 @@ resource "aws_api_gateway_integration" "discussions_id_replies_replyid_put_lambd
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.discussions_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["discussions-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "discussions_id_replies_replyid_delete_lambda" {
@@ -464,7 +433,7 @@ resource "aws_api_gateway_integration" "discussions_id_replies_replyid_delete_la
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.discussions_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["discussions-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "discussions_id_replies_replyid_options_lambda" {
@@ -512,7 +481,7 @@ resource "aws_api_gateway_integration" "discussions_id_like_post_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.discussions_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["discussions-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "discussions_id_like_options_lambda" {
@@ -560,7 +529,7 @@ resource "aws_api_gateway_integration" "discussions_id_replies_like_post_lambda"
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.discussions_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["discussions-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "discussions_id_replies_like_options_lambda" {

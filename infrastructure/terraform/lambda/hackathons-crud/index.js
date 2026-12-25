@@ -35,9 +35,12 @@ const {
 const crypto = require('crypto');
 const AdmZip = require('adm-zip');
 
-const { extractUserId } = require('./shared/auth');
 const { sendEmail, renderEmail, APP_URL } = require('./shared/email');
-const { withVerifiedAuth } = require('./verify-auth');
+const { withAccess } = require('./shared/access');
+const { callerId: verifiedCallerId } = require('./shared/verify-auth');
+const { transact, cancelCodes } = require('./shared/db');
+const { pointsItems, baseOf, redeemableOf } = require('./shared/points');
+const { register } = require('./shared/registrations');
 
 const client = new DynamoDBClient({ region: process.env.AWS_REGION });
 const docClient = DynamoDBDocumentClient.from(client);
@@ -48,19 +51,14 @@ const SUBMISSIONS_TABLE = process.env.HACKATHON_SUBMISSIONS_TABLE_NAME || 'awsug
 const USERS_TABLE = process.env.USERS_TABLE_NAME || 'awsug-users';
 // Only used to clear meetup.hackathonId when a hackathon is deleted.
 const MEETUPS_TABLE = process.env.MEETUPS_TABLE_NAME || 'awsug-meetups';
-// Used to mirror hackathon participants into the sprint the hackathon runs under.
-const SPRINTS_TABLE = process.env.SPRINTS_TABLE_NAME || 'awsug-sprints';
 
 const ADMIN_EMAILS = (process.env.ADMIN_EMAILS || '')
   .split(',')
   .map(e => e.trim().toLowerCase())
   .filter(Boolean);
 
-// Kit downloads (see downloadKit). The user pool settings let that route check
-// the sign-in token's signature, the same way store-crud and campaign-crud do.
+// Kit downloads (see downloadKit) need a verified sign-in, which withAccess checks.
 // The GitHub token reads the private kit repo; downloads stay off until it is set.
-const COGNITO_USER_POOL_ID = process.env.COGNITO_USER_POOL_ID || '';
-const COGNITO_CLIENT_ID = process.env.COGNITO_CLIENT_ID || '';
 const KIT_GITHUB_TOKEN = process.env.KIT_GITHUB_TOKEN || '';
 
 // Team API keys for Decider Cloud (see issueTeamApiKey). The platform token can
@@ -175,8 +173,7 @@ async function getUserRecord(userId) {
  * Returns { userId, user } — user may be null if there's no profile row yet.
  */
 async function resolveCaller(event) {
-  const authHeader = event.headers?.Authorization || event.headers?.authorization;
-  const userId = extractUserId(authHeader);
+  const userId = verifiedCallerId(event);
   if (!userId) return { userId: null, user: null };
   const user = await getUserRecord(userId);
   // The organiser-email check uses the email Cognito verified for this
@@ -221,65 +218,6 @@ function isJudgeUser(user) {
  */
 function canReviewSubmissions(user, userId) {
   return isAdminUser(user, userId) || isJudgeUser(user);
-}
-
-// ----------------------------------------------------------------------------
-// Verified identity (kit downloads)
-//
-// resolveCaller() decodes the Authorization header without checking it, and
-// also accepts a bare user id. User ids are public, so it cannot gate anything
-// a non-member must not get. The kit route uses verifyIdToken() instead, copied
-// from store-crud so the two implementations stay identical.
-// ----------------------------------------------------------------------------
-
-const COGNITO_ISSUER = COGNITO_USER_POOL_ID
-  ? `https://cognito-idp.${COGNITO_USER_POOL_ID.split('_')[0]}.amazonaws.com/${COGNITO_USER_POOL_ID}`
-  : '';
-const JWKS_REFETCH_MS = 60 * 1000;
-let jwksCache = null; // { keys, fetchedAt }
-
-async function cognitoSigningKey(kid) {
-  const find = () => (jwksCache ? jwksCache.keys.find((k) => k.kid === kid) : null) || null;
-  let key = find();
-  // An unknown key id usually means Cognito rotated its keys. Refetch, but at
-  // most once a minute, so junk tokens cannot make us hammer the endpoint.
-  if (!key && (!jwksCache || Date.now() - jwksCache.fetchedAt > JWKS_REFETCH_MS)) {
-    const r = await fetch(`${COGNITO_ISSUER}/.well-known/jwks.json`);
-    if (!r.ok) return null;
-    const body = await r.json();
-    jwksCache = { keys: Array.isArray(body?.keys) ? body.keys : [], fetchedAt: Date.now() };
-    key = find();
-  }
-  return key;
-}
-
-/** Claims of a genuine, unexpired ID token from this site's user pool, or null. */
-async function verifyIdToken(authHeader) {
-  if (!COGNITO_ISSUER || !COGNITO_CLIENT_ID) return null;
-  const parts = String(authHeader || '').replace(/^Bearer\s+/i, '').trim().split('.');
-  if (parts.length !== 3) return null;
-  try {
-    const decode = (s) => JSON.parse(Buffer.from(s, 'base64url').toString('utf8'));
-    const header = decode(parts[0]);
-    const claims = decode(parts[1]);
-    if (header.alg !== 'RS256' || typeof header.kid !== 'string') return null;
-    const jwk = await cognitoSigningKey(header.kid);
-    if (!jwk) return null;
-    const signed = crypto.verify(
-      'RSA-SHA256',
-      Buffer.from(`${parts[0]}.${parts[1]}`),
-      crypto.createPublicKey({ key: jwk, format: 'jwk' }),
-      Buffer.from(parts[2], 'base64url'),
-    );
-    if (!signed) return null;
-    const now = Math.floor(Date.now() / 1000);
-    if (claims.iss !== COGNITO_ISSUER || claims.aud !== COGNITO_CLIENT_ID) return null;
-    if (claims.token_use !== 'id' || typeof claims.sub !== 'string') return null;
-    if (typeof claims.exp !== 'number' || now > claims.exp + 60) return null; // 60s clock skew
-    return claims;
-  } catch {
-    return null;
-  }
 }
 
 // Extract the numeric Meetup member ID from a stored membership URL, e.g.
@@ -961,13 +899,7 @@ async function deleteHackathon(id, event) {
   // hackathon doesn't leave its awards stranded on member profiles.
   const submissions = await fetchSubmissionsByHackathon(id);
   for (const sub of submissions) {
-    await reconcileSubmissionPoints(sub, {
-      status: 'rejected',
-      points: 0,
-      reviewedBy: userId,
-      hackathonTitle: existing.title || id,
-    });
-    await docClient.send(new DeleteCommand({ TableName: SUBMISSIONS_TABLE, Key: { id: sub.id } }));
+    await removeSubmission(sub, { reviewedBy: userId, hackathonTitle: existing.title || id });
   }
 
   // Clear the linkage on any meetups pointing here, so they don't keep a
@@ -1259,7 +1191,7 @@ function normalizeKit(input) {
 
 async function downloadKit(id, event) {
   // Signature-checked on purpose: see "Verified identity" above.
-  const claims = await verifyIdToken(event.headers?.Authorization || event.headers?.authorization);
+  const claims = event.verifiedClaims;
   if (!claims) {
     return createResponse(401, { error: 'Sign in to download the kit', code: 'AUTH_REQUIRED' });
   }
@@ -1541,7 +1473,7 @@ function presentApiKey(record, team, created, live) {
 
 async function issueTeamApiKey(id, event) {
   // Signature-checked on purpose: see "Verified identity" above.
-  const claims = await verifyIdToken(event.headers?.Authorization || event.headers?.authorization);
+  const claims = event.verifiedClaims;
   if (!claims) {
     return createResponse(401, { error: 'Sign in to get your team API key', code: 'AUTH_REQUIRED' });
   }
@@ -2140,13 +2072,7 @@ async function deleteTeam(hackathonId, teamId, event) {
   const teamSubmissions = submissions.filter(s => s.teamId === teamId);
 
   for (const submission of teamSubmissions) {
-    await reconcileSubmissionPoints(submission, {
-      status: 'rejected',
-      points: 0,
-      reviewedBy: userId,
-      hackathonTitle: hackathon?.title || hackathonId,
-    });
-    await docClient.send(new DeleteCommand({ TableName: SUBMISSIONS_TABLE, Key: { id: submission.id } }));
+    await removeSubmission(submission, { reviewedBy: userId, hackathonTitle: hackathon?.title || hackathonId });
   }
 
   await docClient.send(new DeleteCommand({ TableName: TEAMS_TABLE, Key: { id: teamId } }));
@@ -2284,56 +2210,15 @@ async function registerParticipant(hackathonId, userId) {
 }
 
 /**
- * Add a hackathon participant to the sprint the hackathon belongs to.
- *
- * Uses a conditional list_append on registeredUsers rather than a
- * read-modify-write of the sprint item. That matters here: a sprint item also
- * holds sessions[] and submissions[] in the same record, so rewriting it wholesale
- * risks clobbering a submission landing at the same moment.
- *
- * Never throws — a failure here must not fail the hackathon registration.
+ * Add a hackathon participant to the sprint the hackathon belongs to. Someone
+ * already in it is left as they are. Never throws: a failure here must not fail
+ * the hackathon registration.
  */
 async function mirrorRegistrationToSprint(sprintId, userId) {
   try {
-    await docClient.send(new UpdateCommand({
-      TableName: SPRINTS_TABLE,
-      Key: { id: sprintId },
-      UpdateExpression:
-        'SET registeredUsers = list_append(if_not_exists(registeredUsers, :empty), :entry), updatedAt = :u',
-      ConditionExpression:
-        'attribute_exists(id) AND (attribute_not_exists(registeredUsers) OR NOT contains(registeredUsers, :userId))',
-      ExpressionAttributeValues: {
-        ':entry': [userId],
-        ':empty': [],
-        ':userId': userId,
-        ':u': nowIso(),
-      },
-    }));
+    await register(docClient, { kind: 'sprint', id: sprintId, userIds: [userId], source: 'hackathon' });
   } catch (error) {
-    // Already in the sprint, or the sprint no longer exists. Both are no-ops.
-    if (error.name !== 'ConditionalCheckFailedException') {
-      console.error(`Failed to mirror registration to sprint ${sprintId}:`, error.message);
-    }
-    return;
-  }
-
-  // Keep the sprint's denormalised count in step with the array.
-  try {
-    const sprint = await docClient.send(new GetCommand({
-      TableName: SPRINTS_TABLE,
-      Key: { id: sprintId },
-    }));
-    if (!sprint.Item) return;
-
-    await docClient.send(new UpdateCommand({
-      TableName: SPRINTS_TABLE,
-      Key: { id: sprintId },
-      UpdateExpression: 'SET participants = :p',
-      ExpressionAttributeValues: { ':p': (sprint.Item.registeredUsers || []).length },
-    }));
-    console.log(`Mirrored ${userId} into sprint ${sprintId}`);
-  } catch (error) {
-    console.error(`Failed to update sprint ${sprintId} participant count:`, error.message);
+    console.error(`Failed to mirror registration to sprint ${sprintId}:`, error.message);
   }
 }
 
@@ -3065,82 +2950,10 @@ async function discardStaleSoloSubmission(hackathonId, userId) {
 // ----------------------------------------------------------------------------
 // Points
 //
-// Mirrors the shape sprints-crud writes on approval: points, redeemablePoints,
-// a pointActivities entry and an activities entry, all on the users table item.
-// Two things this adds over the sprint flow:
-//   - a team submission credits every member, not just the lead who submitted;
-//   - the award is recorded on the submission (awardedTo/awardedPoints) so it can
-//     be reversed exactly if the decision is later changed, and can never be
-//     applied twice.
+// A team submission credits every member, not just the lead who submitted. What
+// was granted is recorded on the submission (awardedTo/awardedPoints), so it
+// can be taken back exactly if the decision changes or the submission goes.
 // ----------------------------------------------------------------------------
-
-/** Apply a signed point delta to one user, appending an audit trail entry. */
-async function applyPointsToUser(userId, delta, { reason, awardedBy, hackathonId, submissionId }) {
-  if (!userId || !delta) return false;
-
-  try {
-    const result = await docClient.send(new GetCommand({
-      TableName: USERS_TABLE,
-      Key: { userId },
-    }));
-
-    if (!result.Item) {
-      console.log(`Points skipped: no user record for ${userId}`);
-      return false;
-    }
-
-    const user = result.Item;
-    const currentPoints = user.points || 0;
-    const currentRedeemable = user.redeemablePoints ?? currentPoints;
-
-    // Never let a reversal push a balance negative.
-    const nextPoints = Math.max(0, currentPoints + delta);
-    const nextRedeemable = Math.max(0, currentRedeemable + delta);
-
-    const timestamp = nowIso();
-    const pointActivities = user.pointActivities || [];
-    pointActivities.push({
-      id: genId('pa'),
-      userId,
-      points: delta,
-      reason,
-      type: 'submission',
-      awardedBy: awardedBy || undefined,
-      awardedAt: timestamp,
-    });
-
-    const activities = user.activities || [];
-    activities.push({
-      type: delta > 0 ? 'hackathon_submission_approved' : 'hackathon_submission_points_revoked',
-      hackathonId,
-      submissionId,
-      points: delta,
-      reviewedBy: awardedBy,
-      timestamp,
-    });
-
-    await docClient.send(new UpdateCommand({
-      TableName: USERS_TABLE,
-      Key: { userId },
-      UpdateExpression:
-        'SET points = :p, redeemablePoints = :r, pointActivities = :pa, activities = :a, updatedAt = :u',
-      ExpressionAttributeValues: {
-        ':p': nextPoints,
-        ':r': nextRedeemable,
-        ':pa': pointActivities,
-        ':a': activities,
-        ':u': timestamp,
-      },
-    }));
-
-    console.log(`Points ${delta > 0 ? '+' : ''}${delta} for ${userId} (${currentPoints} -> ${nextPoints})`);
-    return true;
-  } catch (error) {
-    // A points failure must not roll back the review decision itself.
-    console.error(`Failed to apply points to ${userId}:`, error.message);
-    return false;
-  }
-}
 
 /** Everyone who should be credited for a submission. */
 async function pointRecipients(submission) {
@@ -3158,52 +2971,82 @@ async function pointRecipients(submission) {
 }
 
 /**
- * Reconcile the points recorded against a submission with its new state.
- * Returns the award metadata to persist on the submission.
+ * Change what a submission has earned, together with the submission itself: the
+ * review (or removal) and every member's points are all saved or none are.
+ *
+ *   points  what each member should now have for it; 0 takes everything back
+ *   save    given the current submission and { awardedPoints, awardedTo,
+ *           awardRev }, returns the write that saves or deletes it
+ *
+ * Nobody's balance is taken below zero. Returns { submission, award }, with a
+ * null submission if it no longer exists.
  */
-async function reconcileSubmissionPoints(submission, { status, points, reviewedBy, hackathonTitle }) {
-  const previousPoints = submission.awardedPoints || 0;
-  const previousRecipients = Array.isArray(submission.awardedTo) ? submission.awardedTo : [];
-  const shouldAward = status === 'approved' && points > 0;
+async function saveWithAward(submissionId, { points, reviewedBy, hackathonTitle, save }) {
+  for (let attempt = 1; ; attempt += 1) {
+    const { Item: submission } = await docClient.send(new GetCommand({
+      TableName: SUBMISSIONS_TABLE, Key: { id: submissionId }, ConsistentRead: true,
+    }));
+    if (!submission) return { submission: null };
 
-  // Reverse whatever was previously granted, if it no longer applies or changed.
-  const needsReversal = previousPoints > 0
-    && (!shouldAward || previousPoints !== points);
+    const before = submission.awardedPoints || 0;
+    const had = new Set(before > 0 && Array.isArray(submission.awardedTo) ? submission.awardedTo : []);
+    const awardRev = (submission.awardRev || 0) + 1;
+    const items = [];
+    let awardedTo = [...had];
 
-  if (needsReversal) {
-    await Promise.all(previousRecipients.map(userId => applyPointsToUser(userId, -previousPoints, {
-      reason: `Hackathon award revised: ${hackathonTitle}`,
-      awardedBy: reviewedBy,
-      hackathonId: submission.hackathonId,
-      submissionId: submission.id,
-    })));
+    // Approving again for the same points changes nobody's balance.
+    if (points !== before) {
+      const recipients = new Set(points > 0 ? await pointRecipients(submission) : []);
+      awardedTo = [];
+      const now = nowIso();
+      for (const userId of new Set([...had, ...recipients])) {
+        const { Item: user } = await docClient.send(new GetCommand({ TableName: USERS_TABLE, Key: { userId }, ConsistentRead: true }));
+        if (!user) continue;
+        if (recipients.has(userId)) awardedTo.push(userId);
+        const delta = (recipients.has(userId) ? points : 0) - (had.has(userId) ? before : 0);
+        const change = Math.max(delta, -baseOf(user));
+        const spendable = Math.max(delta, -redeemableOf(user));
+        if (change === 0 && spendable === 0) continue;
+        items.push(...pointsItems({
+          user,
+          points: change,
+          spendable,
+          exact: delta < 0,
+          entryKey: `hackathon-submission#${submissionId}#${awardRev}`,
+          type: 'submission',
+          reason: `${before > 0 ? 'Hackathon award revised' : 'Hackathon submission approved'}: ${hackathonTitle}`,
+          awardedBy: reviewedBy,
+          now,
+          activity: {
+            type: delta > 0 ? 'hackathon_submission_approved' : 'hackathon_submission_points_revoked',
+            hackathonId: submission.hackathonId, submissionId, points: change, reviewedBy, timestamp: now,
+          },
+        }).items);
+      }
+    }
+
+    const award = { awardedPoints: points, awardedTo: points > 0 ? awardedTo : [], awardRev };
+    const write = save(submission, award);
+    const op = Object.values(write)[0];
+    // Two reviews at once: the second one starts again from the first's result.
+    op.ConditionExpression = `attribute_exists(id) AND ${submission.awardRev ? 'awardRev = :wasRev' : 'attribute_not_exists(awardRev)'}`;
+    if (submission.awardRev) op.ExpressionAttributeValues = { ...op.ExpressionAttributeValues, ':wasRev': submission.awardRev };
+    try {
+      await transact(docClient, [...items, write]);
+      return { submission, award };
+    } catch (error) {
+      if (!cancelCodes(error)?.includes('ConditionalCheckFailed') || attempt >= 8) throw error;
+    }
   }
-
-  if (!shouldAward) {
-    return { awardedPoints: 0, awardedTo: [] };
-  }
-
-  // Already granted at exactly this amount — nothing to do, so re-approving is
-  // idempotent rather than double-crediting.
-  if (!needsReversal && previousPoints === points) {
-    return { awardedPoints: previousPoints, awardedTo: previousRecipients };
-  }
-
-  const recipients = await pointRecipients(submission);
-  const credited = [];
-
-  for (const userId of recipients) {
-    const ok = await applyPointsToUser(userId, points, {
-      reason: `Hackathon submission approved: ${hackathonTitle}`,
-      awardedBy: reviewedBy,
-      hackathonId: submission.hackathonId,
-      submissionId: submission.id,
-    });
-    if (ok) credited.push(userId);
-  }
-
-  return { awardedPoints: points, awardedTo: credited };
 }
+
+/** Delete a submission and take back any points it granted. */
+const removeSubmission = (submission, { reviewedBy, hackathonTitle }) => saveWithAward(submission.id, {
+  points: 0,
+  reviewedBy,
+  hackathonTitle,
+  save: () => ({ Delete: { TableName: SUBMISSIONS_TABLE, Key: { id: submission.id } } }),
+});
 
 async function fetchSubmissionsByHackathon(hackathonId) {
   const result = await docClient.send(new QueryCommand({
@@ -3341,19 +3184,32 @@ async function submitWork(hackathonId, event) {
     teamId: kind === 'team' ? body.teamId : undefined,
     teamName: kind === 'team' ? team.name : undefined,
     userId,
-    userName: body.userName || user?.name || 'Unknown',
-    userAvatar: body.userAvatar || user?.avatar || undefined,
+    userName: user?.name || body.userName || 'Unknown',
+    userAvatar: user?.avatar || undefined,
     projectName: body.projectName || team?.projectName || undefined,
     track: body.track || team?.track || undefined,
     customFields: Object.keys(customFields).length > 0 ? customFields : undefined,
     supportingDocuments: documents.length > 0 ? documents : undefined,
     submittedAt: previous?.submittedAt || timestamp,
     updatedAt: previous ? timestamp : undefined,
-    points: previous?.points || 0,
+    points: 0,
     status: 'pending',
+    awardRev: previous?.awardRev, // counts reviews, so each one is recorded once
   });
 
-  await docClient.send(new PutCommand({ TableName: SUBMISSIONS_TABLE, Item: submission }));
+  try {
+    await docClient.send(new PutCommand({
+      TableName: SUBMISSIONS_TABLE,
+      Item: submission,
+      // It may have been approved while this was being sent.
+      ConditionExpression: 'attribute_not_exists(id) OR #status <> :approved',
+      ExpressionAttributeNames: { '#status': 'status' },
+      ExpressionAttributeValues: { ':approved': 'approved' },
+    }));
+  } catch (error) {
+    if (error.name !== 'ConditionalCheckFailedException') throw error;
+    return createResponse(409, { error: 'An approved submission already exists and cannot be replaced' });
+  }
 
   return createResponse(previous ? 200 : 201, { submission });
 }
@@ -3383,33 +3239,37 @@ async function reviewSubmission(hackathonId, submissionId, event) {
   // A rejected submission scores nothing, whatever the form sent.
   const points = body.status === 'rejected'
     ? 0
-    : (body.points !== undefined ? Math.max(0, Number(body.points) || 0) : submission.points || 0);
+    : (body.points !== undefined ? Math.max(0, Math.round(Number(body.points)) || 0) : submission.points || 0);
 
   const hackathon = await fetchHackathon(hackathonId);
 
-  // Credit or reverse profile points before persisting, so awardedTo reflects
-  // who was actually updated.
-  const award = await reconcileSubmissionPoints(submission, {
-    status: body.status,
+  let updated;
+  const { submission: current, award } = await saveWithAward(submissionId, {
     points,
     reviewedBy: userId,
     hackathonTitle: hackathon?.title || hackathonId,
+    save: (fresh, granted) => {
+      const review = compact({
+        status: body.status,
+        points,
+        feedback: body.feedback || fresh.feedback || undefined,
+        reviewedBy: userId,
+        reviewerName: body.reviewerName || user?.name || undefined,
+        reviewedAt: nowIso(),
+        ...granted,
+      });
+      updated = { ...fresh, ...review };
+      const fields = Object.keys(review);
+      return { Update: {
+        TableName: SUBMISSIONS_TABLE,
+        Key: { id: submissionId },
+        UpdateExpression: `SET ${fields.map((f) => `#${f} = :${f}`).join(', ')}`,
+        ExpressionAttributeNames: Object.fromEntries(fields.map((f) => [`#${f}`, f])),
+        ExpressionAttributeValues: Object.fromEntries(fields.map((f) => [`:${f}`, review[f]])),
+      } };
+    },
   });
-
-  const updated = compact({
-    ...submission,
-    status: body.status,
-    points,
-    feedback: body.feedback || submission.feedback || undefined,
-    reviewedBy: userId,
-    reviewerName: body.reviewerName || user?.name || undefined,
-    reviewedAt: nowIso(),
-    // Ledger of what was actually granted, so a later change reverses exactly.
-    awardedPoints: award.awardedPoints,
-    awardedTo: award.awardedTo,
-  });
-
-  await docClient.send(new PutCommand({ TableName: SUBMISSIONS_TABLE, Item: updated }));
+  if (!current) return createResponse(404, { error: 'Submission not found' });
 
   return createResponse(200, {
     submission: updated,
@@ -3443,15 +3303,8 @@ async function deleteSubmission(hackathonId, submissionId, event) {
   // Take back any points this submission granted, otherwise deleting it would
   // leave the award stranded on member profiles.
   const hackathon = await fetchHackathon(hackathonId);
-  await reconcileSubmissionPoints(submission, {
-    status: 'rejected',
-    points: 0,
-    reviewedBy: userId,
-    hackathonTitle: hackathon?.title || hackathonId,
-  });
-
-  await docClient.send(new DeleteCommand({ TableName: SUBMISSIONS_TABLE, Key: { id: submissionId } }));
+  await removeSubmission(submission, { reviewedBy: userId, hackathonTitle: hackathon?.title || hackathonId });
   return createResponse(200, { message: 'Submission deleted', id: submissionId });
 }
 
-exports.handler = withVerifiedAuth(handleRequest);
+exports.handler = withAccess('hackathons', handleRequest);

@@ -10,3 +10,16 @@ allowed_cors_origins = [
   "http://localhost:5173",
   "https://yourdomain.com"
 ]
+
+# Alarms go here (AWS sends a confirmation link first)
+# alarm_email = "you@example.com"
+
+# Deploys from GitHub Actions (github-deploy.tf)
+# github_repository = "owner/name"
+# state_bucket      = "the bucket in backend/production.hcl"
+
+# How far each data move has got (data-moves.tf)
+# points_stage        = "dual"
+# registrations_stage = "dual"
+# posts_stage         = "old"
+# user_indexes_ready  = false

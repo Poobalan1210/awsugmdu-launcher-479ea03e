@@ -16,31 +16,32 @@ data "archive_file" "meetup_reminder" {
 resource "aws_lambda_function" "meetup_reminder" {
   filename         = data.archive_file.meetup_reminder.output_path
   function_name    = "${var.project_name}-meetup-reminder"
-  role             = aws_iam_role.lambda_execution.arn
+  role             = aws_iam_role.lambda["meetup-reminder"].arn
   handler          = "index.handler"
   source_code_hash = data.archive_file.meetup_reminder.output_base64sha256
-  runtime          = "nodejs20.x"
+  runtime          = local.node_runtime
+  publish          = true
   timeout          = 120
 
   environment {
-    variables = {
-      USERS_TABLE_NAME = aws_dynamodb_table.users.name
-      SES_FROM_EMAIL   = "info@awsugmdu.in"
-      APP_URL          = "https://www.awsugmdu.in"
-      ADMIN_EMAILS     = var.admin_emails
+    variables = merge(local.lambda_env["meetup-reminder"], {
+      SES_FROM_EMAIL = var.email_from
+      APP_URL        = var.app_url
       # Live: reminder emails are sent to unverified users on each scheduled run.
       # Set back to "true" to return to log-only (no-send) mode.
-      DRY_RUN          = "false"
+      DRY_RUN = "false"
       # Optional: redirect all reminder emails to one inbox while testing.
-      TEST_EMAIL       = ""
+      TEST_EMAIL = ""
       # Optional: stop reminding a user after this many reminders (0 = no cap).
-      MAX_REMINDERS    = "6"
-    }
+      MAX_REMINDERS = "6"
+    })
   }
 
   tags = {
     Name = "${var.project_name}-meetup-reminder"
   }
+
+  depends_on = [aws_iam_role_policy.lambda]
 }
 
 resource "aws_cloudwatch_log_group" "meetup_reminder_logs" {
@@ -74,7 +75,7 @@ resource "aws_iam_role_policy" "meetup_reminder_scheduler_invoke" {
     Statement = [{
       Effect   = "Allow"
       Action   = "lambda:InvokeFunction"
-      Resource = aws_lambda_function.meetup_reminder.arn
+      Resource = [aws_lambda_function.meetup_reminder.arn, "${aws_lambda_function.meetup_reminder.arn}:*"]
     }]
   })
 }
@@ -92,7 +93,7 @@ resource "aws_scheduler_schedule" "meetup_reminder_weekly" {
   schedule_expression_timezone = "UTC"
 
   target {
-    arn      = aws_lambda_function.meetup_reminder.arn
+    arn      = aws_lambda_alias.live["meetup-reminder"].arn
     role_arn = aws_iam_role.meetup_reminder_scheduler.arn
   }
 }

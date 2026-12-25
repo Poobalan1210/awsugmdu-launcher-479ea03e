@@ -1,8 +1,8 @@
 import { createContext, useContext, useEffect, useState, ReactNode } from 'react';
 import { signIn as amplifySignIn, signOut as amplifySignOut, signUp as amplifySignUp, confirmSignUp as amplifyConfirmSignUp, resendSignUpCode as amplifyResendSignUpCode, resetPassword as amplifyResetPassword, confirmResetPassword as amplifyConfirmResetPassword, getCurrentUser, fetchAuthSession, type SignUpOutput } from 'aws-amplify/auth';
 import { uploadData } from 'aws-amplify/storage';
-import { User } from '@/data/mockData';
-import { createUserProfile, getUserProfile, hasCreatedProfileThisSession } from '@/lib/userProfile';
+import { User } from '@/lib/types';
+import { createUserProfile, getUserProfile, hasCreatedProfileThisSession, isMeetupVerified } from '@/lib/userProfile';
 import { isOrganiserEmail } from '@/lib/adminUtils';
 import { getUserRoles } from '@/lib/userRoles';
 import { UnconfirmedAccountError, messageOf, nameOf } from '@/lib/authErrors';
@@ -76,14 +76,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       linkedIn: profile.linkedIn,
       github: profile.github,
       twitter: profile.twitter,
-      meetupVerified: !!profile.meetupVerified || 
-                      profile.meetupVerificationStatus === 'approved' || 
-                      (profile.pointActivities && profile.pointActivities.some((pa: any) => 
-                        pa.type === 'signup' || 
-                        pa.type === 'meetup_verification' ||
-                        pa.reason?.toLowerCase().includes('meetup')
-                      )) || 
-                      isOrganiserEmail(profile.email),
+      meetupVerified: isMeetupVerified(profile),
       meetupVerificationStatus: profile.meetupVerificationStatus,
       meetupEmail: profile.meetupEmail,
       pointActivities: profile.pointActivities || [],

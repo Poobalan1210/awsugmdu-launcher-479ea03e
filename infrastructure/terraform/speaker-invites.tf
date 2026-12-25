@@ -51,7 +51,7 @@ resource "aws_api_gateway_integration" "meetups_id_invite_speaker_post_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.meetups_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["meetups-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "meetups_id_invite_speaker_options_lambda" {
@@ -123,7 +123,7 @@ resource "aws_api_gateway_integration" "meetups_id_speaker_invite_token_get_lamb
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.meetups_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["meetups-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "meetups_id_speaker_invite_token_post_lambda" {
@@ -133,7 +133,7 @@ resource "aws_api_gateway_integration" "meetups_id_speaker_invite_token_post_lam
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.meetups_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["meetups-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "meetups_id_speaker_invite_token_options_lambda" {

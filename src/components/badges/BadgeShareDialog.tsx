@@ -15,7 +15,7 @@ import {
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Separator } from '@/components/ui/separator';
-import { Badge, User } from '@/data/mockData';
+import { Badge, User } from '@/lib/types';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { toast } from 'sonner';
 import { getLinkedInBadgeUrl, getLinkedInShareUrl, linkedInPostText } from '@/lib/openBadges';
@@ -171,7 +171,7 @@ export function BadgeShareDialog({
                   <span className="text-xs text-muted-foreground">
                     Earned by <span className="font-medium text-foreground">{recipient.name}</span>
                     {' · '}
-                    {format(parseISO(badge.earnedDate), 'MMM yyyy')}
+                    {badge.earnedDate ? format(parseISO(badge.earnedDate), 'MMM yyyy') : 'Date not recorded'}
                   </span>
                 </div>
               </div>

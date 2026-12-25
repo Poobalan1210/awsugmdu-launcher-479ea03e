@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Badge } from '@/data/mockData';
+import { Badge } from '@/lib/types';
 import { cn } from '@/lib/utils';
 
 const API_ENDPOINT = import.meta.env.VITE_API_ENDPOINT;

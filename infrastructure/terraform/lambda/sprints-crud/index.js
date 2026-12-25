@@ -1,6 +1,13 @@
 const { DynamoDBClient } = require('@aws-sdk/client-dynamodb');
-const { DynamoDBDocumentClient, PutCommand, GetCommand, UpdateCommand, DeleteCommand, ScanCommand, QueryCommand } = require('@aws-sdk/lib-dynamodb');
-const { withVerifiedAuth, callerId, callerIsAdmin } = require('./verify-auth');
+const { DynamoDBDocumentClient, PutCommand, GetCommand, UpdateCommand, DeleteCommand } = require('@aws-sdk/lib-dynamodb');
+const { withAccess } = require('./shared/access');
+const { callerId, callerIsAdmin, callerIsTeam, reviewPointsProblem } = require('./shared/verify-auth');
+const { scanAll, queryAll, mapLimit } = require('./shared/db');
+const { saveWithPoints } = require('./shared/points');
+const { register, withPeople, withPeopleAll, removeEvent } = require('./shared/registrations');
+const { thread } = require('./shared/threads');
+const { listSubmissions, addSubmission, findSubmission, reviewItems, submissionCount, removeSubmissions } = require('./shared/submissions');
+const { authorOf } = require('./shared/people');
 
 const client = new DynamoDBClient({ region: process.env.AWS_REGION });
 const docClient = DynamoDBDocumentClient.from(client);
@@ -55,24 +62,8 @@ const handleRequest = async (event) => {
     const action = routeParts[2];
     const subAction = routeParts[3];
 
-    // Members may register, submit work and post in the forum, always as
-    // themselves. Everything else that writes is organiser-only.
-    if (method !== 'GET' && resource === 'sprints') {
-      const uid = callerId(event);
-      if (!uid) return createResponse(401, { error: 'Please sign in again.' });
-      const memberAction = method === 'POST' && id && (
-        action === 'register' || action === 'submit' || action === 'forum' ||
-        (action === 'sessions' && subAction && routeParts[4] === 'register'));
-      if (!memberAction && !(await callerIsAdmin(event))) {
-        return createResponse(403, { error: 'Only organisers can do that.' });
-      }
-      if (memberAction) {
-        let body = {};
-        try { body = (typeof event.body === 'string' ? JSON.parse(event.body) : event.body) || {}; } catch { body = {}; }
-        event.body = JSON.stringify({ ...body, userId: uid });
-      }
-    }
-    
+    // Who may call each route is in shared/access.js.
+
     // Route handling
     if (resource === 'sprints') {
       if (method === 'GET' && !id) {
@@ -80,7 +71,7 @@ const handleRequest = async (event) => {
         return await listSprints(event);
       } else if (method === 'GET' && id && !action) {
         // GET /sprints/{id} - Get single sprint
-        return await getSprint(id);
+        return await getSprint(id, event);
       } else if (method === 'POST' && !id) {
         // POST /sprints - Create sprint
         return await createSprint(event);
@@ -134,6 +125,7 @@ const handleRequest = async (event) => {
     
     return createResponse(404, { error: 'Not found' });
   } catch (error) {
+    if (error.statusCode) return createResponse(error.statusCode, { error: error.message });
     console.error('Error:', error);
     return createResponse(500, { 
       error: 'Internal server error',
@@ -142,131 +134,100 @@ const handleRequest = async (event) => {
   }
 };
 
-// List all sprints
-async function listSprints(event) {
-  const queryParams = event.queryStringParameters || {};
-  const status = queryParams.status; // 'upcoming', 'active', 'completed'
-  
-  let sprints;
-  
-  if (status) {
-    // Query by status using GSI
-    const result = await docClient.send(new QueryCommand({
-      TableName: SPRINTS_TABLE,
-      IndexName: 'status-index',
-      KeyConditionExpression: '#status = :status',
-      ExpressionAttributeNames: {
-        '#status': 'status'
-      },
-      ExpressionAttributeValues: {
-        ':status': status
-      }
-    }));
-    sprints = result.Items || [];
-  } else {
-    // Scan all sprints
-    const result = await docClient.send(new ScanCommand({
-      TableName: SPRINTS_TABLE
-    }));
-    sprints = result.Items || [];
-  }
-  
-  // Sort by start date (newest first)
-  sprints.sort((a, b) => {
-    const dateA = new Date(a.startDate);
-    const dateB = new Date(b.startDate);
-    return dateB - dateA;
-  });
-  
-  // Auto-update status based on dates
-  const now = new Date();
-  for (const sprint of sprints) {
-    const startDate = new Date(sprint.startDate);
-    const endDate = new Date(sprint.endDate);
-    
-    let newStatus = sprint.status;
-    if (now < startDate && sprint.status !== 'upcoming') {
-      newStatus = 'upcoming';
-    } else if (now >= startDate && now <= endDate && sprint.status !== 'active') {
-      newStatus = 'active';
-    } else if (now > endDate && sprint.status !== 'completed') {
-      newStatus = 'completed';
-    }
-    
-    if (newStatus !== sprint.status) {
-      await docClient.send(new UpdateCommand({
-        TableName: SPRINTS_TABLE,
-        Key: { id: sprint.id },
-        UpdateExpression: 'SET #status = :status, updatedAt = :updatedAt',
-        ExpressionAttributeNames: {
-          '#status': 'status'
-        },
-        ExpressionAttributeValues: {
-          ':status': newStatus,
-          ':updatedAt': new Date().toISOString()
-        }
-      }));
-      sprint.status = newStatus;
-    }
-  }
-  
-  // ?view=summary leaves out the submissions, which are most of the response.
-  // GET /sprints/{id} still has them.
-  if (queryParams.view === 'summary') {
-    return createResponse(200, {
-      sprints: sprints.map(({ submissions, ...sprint }) => ({
-        ...sprint,
-        submissionCount: (submissions || []).length,
-      })),
-    });
-  }
+const parseBody = (event) => (typeof event.body === 'string' ? JSON.parse(event.body) : event.body) || {};
+const newId = (prefix) => `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 11)}`;
+const notFound = (what) => createResponse(404, { error: `${what} not found` });
 
-  return createResponse(200, { sprints });
+async function readSprint(id) {
+  return (await docClient.send(new GetCommand({ TableName: SPRINTS_TABLE, Key: { id } }))).Item || null;
 }
 
-// Get single sprint
-async function getSprint(id) {
-  const result = await docClient.send(new GetCommand({
-    TableName: SPRINTS_TABLE,
-    Key: { id }
-  }));
-  
-  if (!result.Item) {
-    return createResponse(404, { error: 'Sprint not found' });
-  }
-  
-  // Auto-update status based on dates
-  const sprint = result.Item;
+// What everyone may see of someone else's submission. Feedback, uploaded
+// documents and form answers are for that member and the reviewers.
+const PUBLIC_SUBMISSION_FIELDS = [
+  'id', 'sprintId', 'userId', 'userName', 'userAvatar', 'blogUrl', 'githubUrl', 'submittedAt', 'points', 'status',
+];
+function publicSubmission(submission) {
+  return Object.fromEntries(PUBLIC_SUBMISSION_FIELDS.filter((f) => submission[f] !== undefined).map((f) => [f, submission[f]]));
+}
+
+/** A sprint without its submissions and forum, for lists. */
+const summary = ({ submissions, forumPosts, ...sprint }) => ({ ...sprint, submissionCount: submissionCount({ submissions, ...sprint }) });
+
+/** A sprint with its people, submissions and forum, as this caller may see them. */
+async function sprintFor(event, sprint) {
+  const [full, submissions, forum, isTeam] = await Promise.all([
+    withPeople(docClient, 'sprint', sprint),
+    listSubmissions(docClient, sprint),
+    thread(docClient, 'sprint', sprint.id).load({ parent: sprint }),
+    callerIsTeam(event),
+  ]);
+  return {
+    ...full,
+    submissions: submissions.map((s) => (isTeam || s.userId === callerId(event) ? s : publicSubmission(s))),
+    forumPosts: forum.messages,
+  };
+}
+const respondWithSprint = async (statusCode, id, event, extra = {}) =>
+  createResponse(statusCode, { sprint: await sprintFor(event, await readSprint(id)), ...extra });
+
+/** Save the status its dates give a sprint, when that has changed. */
+async function refreshStatus(sprint) {
   const now = new Date();
   const startDate = new Date(sprint.startDate);
   const endDate = new Date(sprint.endDate);
-  
-  let newStatus = sprint.status;
-  if (now < startDate && sprint.status !== 'upcoming') {
-    newStatus = 'upcoming';
-  } else if (now >= startDate && now <= endDate && sprint.status !== 'active') {
-    newStatus = 'active';
-  } else if (now > endDate && sprint.status !== 'completed') {
-    newStatus = 'completed';
-  }
-  
-  if (newStatus !== sprint.status) {
+  let status = sprint.status;
+  if (now < startDate) status = 'upcoming';
+  else if (now >= startDate && now <= endDate) status = 'active';
+  else if (now > endDate) status = 'completed';
+  if (status === sprint.status) return;
+
+  sprint.status = status;
+  try {
     await docClient.send(new UpdateCommand({
       TableName: SPRINTS_TABLE,
       Key: { id: sprint.id },
       UpdateExpression: 'SET #status = :status, updatedAt = :updatedAt',
-      ExpressionAttributeNames: {
-        '#status': 'status'
-      },
-      ExpressionAttributeValues: {
-        ':status': newStatus,
-        ':updatedAt': new Date().toISOString()
-      }
+      ConditionExpression: 'attribute_exists(id)', // it may have just been deleted
+      ExpressionAttributeNames: { '#status': 'status' },
+      ExpressionAttributeValues: { ':status': status, ':updatedAt': now.toISOString() },
     }));
-    sprint.status = newStatus;
+  } catch (error) {
+    if (error.name !== 'ConditionalCheckFailedException') throw error;
   }
-  
-  return createResponse(200, { sprint });
+}
+
+// List all sprints
+async function listSprints(event) {
+  const { status, view } = event.queryStringParameters || {};
+  const sprints = status
+    ? await queryAll(docClient, {
+      TableName: SPRINTS_TABLE,
+      IndexName: 'status-index',
+      KeyConditionExpression: '#status = :status',
+      ExpressionAttributeNames: { '#status': 'status' },
+      ExpressionAttributeValues: { ':status': status },
+    })
+    : await scanAll(docClient, { TableName: SPRINTS_TABLE });
+
+  // Newest first
+  sprints.sort((a, b) => new Date(b.startDate) - new Date(a.startDate));
+  for (const sprint of sprints) await refreshStatus(sprint);
+
+  // ?view=summary leaves out the submissions, which are most of the response.
+  // GET /sprints/{id} still has them.
+  if (view === 'summary') {
+    return createResponse(200, { sprints: (await withPeopleAll(docClient, 'sprint', sprints)).map(summary) });
+  }
+  return createResponse(200, { sprints: await mapLimit(sprints, 10, (s) => sprintFor(event, s)) });
+}
+
+// Get single sprint
+async function getSprint(id, event) {
+  const sprint = await readSprint(id);
+  if (!sprint) return notFound('Sprint');
+  await refreshStatus(sprint);
+  return createResponse(200, { sprint: await sprintFor(event, sprint) });
 }
 
 // Create sprint
@@ -338,7 +299,7 @@ async function createSprint(event) {
     Item: sprint
   }));
   
-  return createResponse(201, { sprint });
+  return createResponse(201, { sprint: await sprintFor(event, sprint) });
 }
 
 // Update sprint
@@ -388,338 +349,113 @@ async function updateSprint(id, event) {
     ExpressionAttributeValues: expressionAttributeValues
   }));
   
-  // Fetch updated sprint
-  const updated = await docClient.send(new GetCommand({
-    TableName: SPRINTS_TABLE,
-    Key: { id }
-  }));
-  
-  return createResponse(200, { sprint: updated.Item });
+  return respondWithSprint(200, id, event);
+}
+
+/** Change a sprint's sessions, if nobody changed them since they were read. */
+async function changeSessions(id, change) {
+  for (let attempt = 1; ; attempt += 1) {
+    const sprint = await readSprint(id);
+    if (!sprint) return notFound('Sprint');
+    const sessions = change(sprint.sessions || []);
+    if (!sessions) return notFound('Session');
+    try {
+      await docClient.send(new UpdateCommand({
+        TableName: SPRINTS_TABLE,
+        Key: { id },
+        UpdateExpression: 'SET sessions = :sessions, updatedAt = :updatedAt',
+        ConditionExpression: sprint.sessions ? 'sessions = :was' : 'attribute_exists(id) AND attribute_not_exists(sessions)',
+        ExpressionAttributeValues: {
+          ':sessions': sessions,
+          ':updatedAt': new Date().toISOString(),
+          ...(sprint.sessions ? { ':was': sprint.sessions } : {}),
+        },
+      }));
+      return null;
+    } catch (error) {
+      if (error.name !== 'ConditionalCheckFailedException' || attempt >= 10) throw error;
+    }
+  }
+}
+
+/** The session details an organiser sends. Who is registered is never one of them. */
+function sessionDetails(event) {
+  const { id, registeredUsers, registeredCount, createdAt, updatedAt, ...details } = parseBody(event);
+  return details;
 }
 
 // Add session to sprint
 async function addSession(id, event) {
-  const body = typeof event.body === 'string' ? JSON.parse(event.body) : event.body;
-  
-  // Check if sprint exists
-  const existing = await docClient.send(new GetCommand({
-    TableName: SPRINTS_TABLE,
-    Key: { id }
-  }));
-  
-  if (!existing.Item) {
-    return createResponse(404, { error: 'Sprint not found' });
-  }
-  
-  const sprint = existing.Item;
-  const sessions = sprint.sessions || [];
-  
-  // Generate session ID
-  const sessionId = `ses-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
-  
-  const newSession = {
-    id: sessionId,
-    ...body,
-    registeredUsers: [], // Initialize empty registeredUsers array
-    createdAt: new Date().toISOString()
-  };
-  
-  // Add session to array
-  const updatedSessions = [...sessions, newSession];
-  
-  await docClient.send(new UpdateCommand({
-    TableName: SPRINTS_TABLE,
-    Key: { id },
-    UpdateExpression: 'SET sessions = :sessions, updatedAt = :updatedAt',
-    ExpressionAttributeValues: {
-      ':sessions': updatedSessions,
-      ':updatedAt': new Date().toISOString()
-    }
-  }));
-  
-  // Fetch updated sprint
-  const updated = await docClient.send(new GetCommand({
-    TableName: SPRINTS_TABLE,
-    Key: { id }
-  }));
-  
-  return createResponse(201, { sprint: updated.Item, session: newSession });
+  const session = { ...sessionDetails(event), id: newId('ses'), registeredUsers: [], createdAt: new Date().toISOString() };
+  const refused = await changeSessions(id, (sessions) => [...sessions, session]);
+  return refused || respondWithSprint(201, id, event, { session });
 }
 
 // Update session in sprint
 async function updateSession(sprintId, sessionId, event) {
-  const body = typeof event.body === 'string' ? JSON.parse(event.body) : event.body;
-  
-  // Check if sprint exists
-  const existing = await docClient.send(new GetCommand({
-    TableName: SPRINTS_TABLE,
-    Key: { id: sprintId }
-  }));
-  
-  if (!existing.Item) {
-    return createResponse(404, { error: 'Sprint not found' });
-  }
-  
-  const sprint = existing.Item;
-  const sessions = sprint.sessions || [];
-  
-  // Find and update session
-  const sessionIndex = sessions.findIndex(s => s.id === sessionId);
-  if (sessionIndex === -1) {
-    return createResponse(404, { error: 'Session not found' });
-  }
-  
-  const updatedSession = {
-    ...sessions[sessionIndex],
-    ...body,
-    updatedAt: new Date().toISOString()
-  };
-  
-  sessions[sessionIndex] = updatedSession;
-  
-  await docClient.send(new UpdateCommand({
-    TableName: SPRINTS_TABLE,
-    Key: { id: sprintId },
-    UpdateExpression: 'SET sessions = :sessions, updatedAt = :updatedAt',
-    ExpressionAttributeValues: {
-      ':sessions': sessions,
-      ':updatedAt': new Date().toISOString()
-    }
-  }));
-  
-  // Fetch updated sprint
-  const updated = await docClient.send(new GetCommand({
-    TableName: SPRINTS_TABLE,
-    Key: { id: sprintId }
-  }));
-  
-  return createResponse(200, { sprint: updated.Item, session: updatedSession });
-}
-
-// Register user for sprint
-async function registerForSprint(id, event) {
-  const body = typeof event.body === 'string' ? JSON.parse(event.body) : event.body;
-  const { userId } = body;
-  
-  if (!userId) {
-    return createResponse(400, { error: 'Missing required field: userId' });
-  }
-  
-  // Check if sprint exists
-  const existing = await docClient.send(new GetCommand({
-    TableName: SPRINTS_TABLE,
-    Key: { id }
-  }));
-  
-  if (!existing.Item) {
-    return createResponse(404, { error: 'Sprint not found' });
-  }
-  
-  const sprint = existing.Item;
-  
-  // Check if user is already registered
-  const registeredUsers = sprint.registeredUsers || [];
-  if (registeredUsers.includes(userId)) {
-    return createResponse(200, { 
-      sprint: sprint,
-      message: 'User already registered',
-      alreadyRegistered: true
-    });
-  }
-  
-  // Add user to registeredUsers array and increment participants
-  const updatedRegisteredUsers = [...registeredUsers, userId];
-  const newParticipantsCount = updatedRegisteredUsers.length;
-  
-  await docClient.send(new UpdateCommand({
-    TableName: SPRINTS_TABLE,
-    Key: { id },
-    UpdateExpression: 'SET registeredUsers = :registeredUsers, participants = :participants, updatedAt = :updatedAt',
-    ExpressionAttributeValues: {
-      ':registeredUsers': updatedRegisteredUsers,
-      ':participants': newParticipantsCount,
-      ':updatedAt': new Date().toISOString()
-    }
-  }));
-  
-  // Fetch updated sprint
-  const updated = await docClient.send(new GetCommand({
-    TableName: SPRINTS_TABLE,
-    Key: { id }
-  }));
-  
-  return createResponse(200, { 
-    sprint: updated.Item,
-    message: 'Successfully registered for sprint',
-    alreadyRegistered: false
+  const details = { ...sessionDetails(event), updatedAt: new Date().toISOString() };
+  let session;
+  const refused = await changeSessions(sprintId, (sessions) => {
+    session = sessions.find((s) => s.id === sessionId);
+    if (!session) return null;
+    session = { ...session, ...details };
+    return sessions.map((s) => (s.id === sessionId ? session : s));
   });
-}
-
-// Register user for session
-async function registerForSession(sprintId, sessionId, event) {
-  const body = typeof event.body === 'string' ? JSON.parse(event.body) : event.body;
-  const { userId } = body;
-  
-  if (!userId) {
-    return createResponse(400, { error: 'Missing required field: userId' });
-  }
-  
-  // Check if sprint exists
-  const existing = await docClient.send(new GetCommand({
-    TableName: SPRINTS_TABLE,
-    Key: { id: sprintId }
-  }));
-  
-  if (!existing.Item) {
-    return createResponse(404, { error: 'Sprint not found' });
-  }
-  
-  const sprint = existing.Item;
-  const sessions = sprint.sessions || [];
-  
-  // Find session
-  const sessionIndex = sessions.findIndex(s => s.id === sessionId);
-  if (sessionIndex === -1) {
-    return createResponse(404, { error: 'Session not found' });
-  }
-  
-  const session = sessions[sessionIndex];
-  const registeredUsers = session.registeredUsers || [];
-  
-  // Check if user is already registered
-  if (registeredUsers.includes(userId)) {
-    return createResponse(200, { 
-      sprint: sprint,
-      session: session,
-      message: 'User already registered for this session',
-      alreadyRegistered: true
-    });
-  }
-  
-  // Add user to session's registeredUsers array
-  const updatedRegisteredUsers = [...registeredUsers, userId];
-  const updatedSession = {
-    ...session,
-    registeredUsers: updatedRegisteredUsers,
-    updatedAt: new Date().toISOString()
-  };
-  
-  sessions[sessionIndex] = updatedSession;
-  
-  await docClient.send(new UpdateCommand({
-    TableName: SPRINTS_TABLE,
-    Key: { id: sprintId },
-    UpdateExpression: 'SET sessions = :sessions, updatedAt = :updatedAt',
-    ExpressionAttributeValues: {
-      ':sessions': sessions,
-      ':updatedAt': new Date().toISOString()
-    }
-  }));
-  
-  // Fetch updated sprint
-  const updated = await docClient.send(new GetCommand({
-    TableName: SPRINTS_TABLE,
-    Key: { id: sprintId }
-  }));
-  
-  return createResponse(200, { 
-    sprint: updated.Item,
-    session: updatedSession,
-    message: 'Successfully registered for session',
-    alreadyRegistered: false
-  });
+  return refused || respondWithSprint(200, sprintId, event, { session });
 }
 
 // Delete session from sprint
 async function deleteSession(sprintId, sessionId, event) {
-  // Check if sprint exists
-  const existing = await docClient.send(new GetCommand({
-    TableName: SPRINTS_TABLE,
-    Key: { id: sprintId }
-  }));
-  
-  if (!existing.Item) {
-    return createResponse(404, { error: 'Sprint not found' });
-  }
-  
-  const sprint = existing.Item;
-  const sessions = sprint.sessions || [];
-  
-  // Find and remove session
-  const sessionIndex = sessions.findIndex(s => s.id === sessionId);
-  if (sessionIndex === -1) {
-    return createResponse(404, { error: 'Session not found' });
-  }
-  
-  // Remove session from array
-  const updatedSessions = sessions.filter(s => s.id !== sessionId);
-  
-  await docClient.send(new UpdateCommand({
-    TableName: SPRINTS_TABLE,
-    Key: { id: sprintId },
-    UpdateExpression: 'SET sessions = :sessions, updatedAt = :updatedAt',
-    ExpressionAttributeValues: {
-      ':sessions': updatedSessions,
-      ':updatedAt': new Date().toISOString()
-    }
-  }));
-  
-  // Fetch updated sprint
-  const updated = await docClient.send(new GetCommand({
-    TableName: SPRINTS_TABLE,
-    Key: { id: sprintId }
-  }));
-  
-  return createResponse(200, { 
-    sprint: updated.Item,
-    message: 'Session deleted successfully'
+  const refused = await changeSessions(sprintId, (sessions) => (sessions.some((s) => s.id === sessionId)
+    ? sessions.filter((s) => s.id !== sessionId) : null));
+  if (refused) return refused;
+  await removeEvent(docClient, 'sprint-session', sprintId, sessionId);
+  return respondWithSprint(200, sprintId, event, { message: 'Session deleted successfully' });
+}
+
+// Register the caller for a sprint
+async function registerForSprint(id, event) {
+  const result = await register(docClient, { kind: 'sprint', id, userIds: [callerId(event)] });
+  if (result.status === 'not_found') return notFound('Sprint');
+  const alreadyRegistered = result.added.length === 0;
+  return respondWithSprint(200, id, event, {
+    message: alreadyRegistered ? 'User already registered' : 'Successfully registered for sprint',
+    alreadyRegistered,
   });
 }
 
-// Delete sprint
-async function deleteSprint(id, event) {
-  // Check if sprint exists
-  const existing = await docClient.send(new GetCommand({
-    TableName: SPRINTS_TABLE,
-    Key: { id }
-  }));
-  
-  if (!existing.Item) {
-    return createResponse(404, { error: 'Sprint not found' });
-  }
-  
-  // Delete sprint (this will also delete all sessions since they're stored in the sprint object)
-  await docClient.send(new DeleteCommand({
-    TableName: SPRINTS_TABLE,
-    Key: { id }
-  }));
-  
-  return createResponse(200, { 
-    message: 'Sprint deleted successfully',
-    id: id
+// Register the caller for one session
+async function registerForSession(sprintId, sessionId, event) {
+  const result = await register(docClient, { kind: 'sprint-session', id: sprintId, sessionId, userIds: [callerId(event)] });
+  if (result.status === 'not_found') return notFound('Session');
+  const alreadyRegistered = result.added.length === 0;
+  const sprint = await sprintFor(event, await readSprint(sprintId));
+  return createResponse(200, {
+    sprint,
+    session: sprint.sessions.find((s) => s.id === sessionId),
+    message: alreadyRegistered ? 'User already registered for this session' : 'Successfully registered for session',
+    alreadyRegistered,
   });
+}
+
+// Delete sprint, with its sessions, submissions, forum and registrations
+async function deleteSprint(id) {
+  const sprint = await readSprint(id);
+  if (!sprint) return notFound('Sprint');
+  await docClient.send(new DeleteCommand({ TableName: SPRINTS_TABLE, Key: { id } }));
+  await Promise.all([
+    removeEvent(docClient, 'sprint', id),
+    ...(sprint.sessions || []).map((s) => removeEvent(docClient, 'sprint-session', id, s.id)),
+    thread(docClient, 'sprint', id).removeAll(),
+    removeSubmissions(docClient, id),
+  ]);
+  return createResponse(200, { message: 'Sprint deleted successfully', id });
 }
 
 // Submit work for sprint
 async function submitWork(id, event) {
-  const body = typeof event.body === 'string' ? JSON.parse(event.body) : event.body;
-  
-  const {
-    userId,
-    userName,
-    userAvatar,
-    blogUrl,
-    githubUrl,
-    comments,
-    supportingDocuments,
-    isFirstTimeKiro,
-    customFields
-  } = body;
-  
-  if (!userId || !userName) {
-    return createResponse(400, { error: 'Missing required fields: userId, userName' });
-  }
-  
+  const { blogUrl, githubUrl, comments, supportingDocuments, isFirstTimeKiro, customFields } = parseBody(event);
+
   // Validate the blog URL is hosted on AWS Builder Center if provided.
   // Any path is accepted (/content/..., /project/..., etc.) — only the host is
   // enforced, plus a non-empty path so the bare homepage isn't accepted.
@@ -749,34 +485,14 @@ async function submitWork(id, event) {
     });
   }
   
-  // Check if sprint exists
-  const existing = await docClient.send(new GetCommand({
-    TableName: SPRINTS_TABLE,
-    Key: { id }
-  }));
-  
-  if (!existing.Item) {
-    return createResponse(404, { error: 'Sprint not found' });
-  }
-  
-  const sprint = existing.Item;
-  const submissions = sprint.submissions || [];
-  
-  // Check if user already has a submission
-  const existingSubmission = submissions.find(s => s.userId === userId && s.status === 'pending');
-  if (existingSubmission) {
-    return createResponse(400, { error: 'You already have a pending submission for this sprint' });
-  }
-  
-  // Generate submission ID
-  const submissionId = `sub-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
-  
-  const newSubmission = {
-    id: submissionId,
+  const [sprint, author] = await Promise.all([readSprint(id), authorOf(docClient, callerId(event))]);
+  if (!sprint) return notFound('Sprint');
+  if (!author) return createResponse(403, { error: 'Finish setting up your profile before submitting.' });
+
+  const submission = {
+    id: newId('sub'),
     sprintId: id,
-    userId,
-    userName,
-    ...(userAvatar && { userAvatar }),
+    ...author,
     ...(blogUrl && { blogUrl }),
     ...(githubUrl && { githubUrl }),
     ...(comments && { comments }),
@@ -785,310 +501,81 @@ async function submitWork(id, event) {
     ...(customFields && { customFields }),
     submittedAt: new Date().toISOString(),
     points: 0,
-    status: 'pending'
+    status: 'pending',
   };
-  
-  // Add submission to array
-  const updatedSubmissions = [...submissions, newSubmission];
-  
-  await docClient.send(new UpdateCommand({
-    TableName: SPRINTS_TABLE,
-    Key: { id },
-    UpdateExpression: 'SET submissions = :submissions, updatedAt = :updatedAt',
-    ExpressionAttributeValues: {
-      ':submissions': updatedSubmissions,
-      ':updatedAt': new Date().toISOString()
-    }
-  }));
-  
-  // Fetch updated sprint
-  const updated = await docClient.send(new GetCommand({
-    TableName: SPRINTS_TABLE,
-    Key: { id }
-  }));
-  
-  return createResponse(201, { sprint: updated.Item, submission: newSubmission });
+  if (!(await addSubmission(docClient, submission))) {
+    return createResponse(400, { error: 'You already have a pending submission for this sprint' });
+  }
+  return respondWithSprint(201, id, event, { submission });
 }
 
-// Review submission
+// Review submission. The review and the points it earns are saved together.
 async function reviewSubmission(sprintId, submissionId, event) {
-  const body = typeof event.body === 'string' ? JSON.parse(event.body) : event.body;
-
-  const {
-    status,
-    points,
-    feedback,
-    reviewedBy,
-    reviewerName
-  } = body;
-
-  if (!status || !reviewedBy) {
-    return createResponse(400, { error: 'Missing required fields: status, reviewedBy' });
-  }
-
+  const { status, points, feedback, reviewerName } = parseBody(event);
   if (!['approved', 'rejected'].includes(status)) {
     return createResponse(400, { error: 'Status must be either "approved" or "rejected"' });
   }
+  const awarded = status === 'approved' ? Number(points || 0) : 0;
+  const problem = await reviewPointsProblem(event, awarded);
+  if (problem) return createResponse(400, { error: problem });
 
-  // Check if sprint exists
-  const existing = await docClient.send(new GetCommand({
-    TableName: SPRINTS_TABLE,
-    Key: { id: sprintId }
-  }));
-
-  if (!existing.Item) {
-    return createResponse(404, { error: 'Sprint not found' });
+  const sprint = await readSprint(sprintId);
+  if (!sprint) return notFound('Sprint');
+  const submission = await findSubmission(docClient, sprint, submissionId);
+  if (!submission) return notFound('Submission');
+  const reviewedBy = callerId(event);
+  if (submission.userId === reviewedBy && !(await callerIsAdmin(event))) {
+    return createResponse(403, { error: 'Someone else has to review your own submission.' });
+  }
+  if (submission.status === 'approved') {
+    return createResponse(409, { error: 'This submission is already approved.' });
   }
 
-  const sprint = existing.Item;
-  const submissions = sprint.submissions || [];
-
-  // Find submission
-  const submissionIndex = submissions.findIndex(s => s.id === submissionId);
-  if (submissionIndex === -1) {
-    return createResponse(404, { error: 'Submission not found' });
-  }
-
-  const submission = submissions[submissionIndex];
-
-  // Update submission
-  const updatedSubmission = {
-    ...submission,
-    status,
-    points: status === 'approved' ? (points || 0) : 0,
+  const now = new Date().toISOString();
+  const changes = {
+    status, points: awarded, reviewedBy, reviewedAt: now,
     ...(feedback && { feedback }),
-    reviewedBy,
     ...(reviewerName && { reviewerName }),
-    reviewedAt: new Date().toISOString()
   };
-
-  submissions[submissionIndex] = updatedSubmission;
-
-  await docClient.send(new UpdateCommand({
-    TableName: SPRINTS_TABLE,
-    Key: { id: sprintId },
-    UpdateExpression: 'SET submissions = :submissions, updatedAt = :updatedAt',
-    ExpressionAttributeValues: {
-      ':submissions': submissions,
-      ':updatedAt': new Date().toISOString()
-    }
-  }));
-
-  // If approved, update user's points, pointActivities, and activities
-  if (status === 'approved' && points > 0 && submission.status !== 'approved') {
-    const USERS_TABLE = process.env.USERS_TABLE_NAME || 'awsug-users';
-
-    try {
-      const userResult = await docClient.send(new GetCommand({
-        TableName: USERS_TABLE,
-        Key: { userId: submission.userId }
-      }));
-
-      if (userResult.Item) {
-        const user = userResult.Item;
-        const currentPoints = user.points || 0;
-        const currentRedeemable = user.redeemablePoints ?? currentPoints;
-        const newPoints = currentPoints + points;
-        const newRedeemable = currentRedeemable + points;
-        const pointActivities = user.pointActivities || [];
-        const activities = user.activities || [];
-
-        // Create point activity record
-        const pointActivity = {
-          id: `pa-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`,
-          userId: submission.userId,
-          points,
-          reason: `Sprint submission approved: ${sprint.title || sprintId}`,
-          type: 'submission',
-          awardedBy: reviewedBy,
-          awardedAt: new Date().toISOString()
-        };
-        pointActivities.push(pointActivity);
-
-        // Create general activity entry
-        activities.push({
-          type: 'submission_approved',
-          sprintId,
-          sprintTitle: sprint.title || sprintId,
-          submissionId,
-          points,
-          reviewedBy,
-          timestamp: new Date().toISOString()
-        });
-
-        // Update user with points, pointActivities, and activities
-        await docClient.send(new UpdateCommand({
-          TableName: USERS_TABLE,
-          Key: { userId: user.userId },
-          UpdateExpression: 'SET points = :points, redeemablePoints = :redeemablePoints, pointActivities = :pointActivities, activities = :activities, updatedAt = :updatedAt',
-          ExpressionAttributeValues: {
-            ':points': newPoints,
-            ':redeemablePoints': newRedeemable,
-            ':pointActivities': pointActivities,
-            ':activities': activities,
-            ':updatedAt': new Date().toISOString()
-          }
-        }));
-
-        console.log(`Updated user ${user.userId} points from ${currentPoints} to ${newPoints}`);
-      } else {
-        console.log(`User not found with userId: ${submission.userId}`);
-      }
-    } catch (error) {
-      console.error('Error updating user points:', error);
-      // Don't fail the whole operation if points update fails
-    }
-  }
-
-  // Fetch updated sprint
-  const updated = await docClient.send(new GetCommand({
-    TableName: SPRINTS_TABLE,
-    Key: { id: sprintId }
-  }));
-
-  return createResponse(200, { sprint: updated.Item, submission: updatedSubmission });
+  const title = sprint.title || sprintId;
+  const saved = await saveWithPoints(docClient, reviewItems(sprint, submission, changes), {
+    userId: submission.userId,
+    points: awarded,
+    entryKey: `sprint-submission#${sprintId}#${submissionId}`,
+    type: 'submission',
+    reason: `Sprint submission approved: ${title}`,
+    awardedBy: reviewedBy,
+    activity: { type: 'submission_approved', sprintId, sprintTitle: title, submissionId, points: awarded, reviewedBy, timestamp: now },
+    now,
+  });
+  if (!saved) return createResponse(409, { error: 'Someone else just reviewed this submission. Refresh to see it.' });
+  return respondWithSprint(200, sprintId, event, { submission: { ...submission, ...changes } });
 }
-
 
 // Create forum post
 async function createForumPost(id, event) {
-  const body = typeof event.body === 'string' ? JSON.parse(event.body) : event.body;
-  
-  const {
-    userId,
-    userName,
-    userAvatar,
-    title,
-    content
-  } = body;
-  
-  if (!userId || !userName || !title || !content) {
-    return createResponse(400, { error: 'Missing required fields: userId, userName, title, content' });
-  }
-  
-  // Check if sprint exists
-  const existing = await docClient.send(new GetCommand({
-    TableName: SPRINTS_TABLE,
-    Key: { id }
-  }));
-  
-  if (!existing.Item) {
-    return createResponse(404, { error: 'Sprint not found' });
-  }
-  
-  const sprint = existing.Item;
-  const forumPosts = sprint.forumPosts || [];
-  
-  // Generate post ID
-  const postId = `post-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
-  
-  const newPost = {
-    id: postId,
-    sprintId: id,
-    userId,
-    userName,
-    userAvatar: userAvatar || undefined,
-    title,
-    content,
-    createdAt: new Date().toISOString(),
-    replies: [],
-    likes: 0
-  };
-  
-  // Add post to array
-  const updatedForumPosts = [...forumPosts, newPost];
-  
-  await docClient.send(new UpdateCommand({
-    TableName: SPRINTS_TABLE,
-    Key: { id },
-    UpdateExpression: 'SET forumPosts = :forumPosts, updatedAt = :updatedAt',
-    ExpressionAttributeValues: {
-      ':forumPosts': updatedForumPosts,
-      ':updatedAt': new Date().toISOString()
-    }
-  }));
-  
-  // Fetch updated sprint
-  const updated = await docClient.send(new GetCommand({
-    TableName: SPRINTS_TABLE,
-    Key: { id }
-  }));
-  
-  return createResponse(201, { sprint: updated.Item, post: newPost });
+  const { title, content } = parseBody(event);
+  if (!title || !content) return createResponse(400, { error: 'Missing required fields: title, content' });
+  const [sprint, author] = await Promise.all([readSprint(id), authorOf(docClient, callerId(event))]);
+  if (!sprint) return notFound('Sprint');
+  if (!author) return createResponse(403, { error: 'Finish setting up your profile before posting.' });
+
+  const post = { id: newId('post'), sprintId: id, ...author, title, content, createdAt: new Date().toISOString(), replies: [], likes: 0 };
+  await thread(docClient, 'sprint', id).add(post);
+  return respondWithSprint(201, id, event, { post });
 }
 
 // Reply to forum post
 async function replyToForumPost(sprintId, postId, event) {
-  const body = typeof event.body === 'string' ? JSON.parse(event.body) : event.body;
-  
-  const {
-    userId,
-    userName,
-    userAvatar,
-    content
-  } = body;
-  
-  if (!userId || !userName || !content) {
-    return createResponse(400, { error: 'Missing required fields: userId, userName, content' });
-  }
-  
-  // Check if sprint exists
-  const existing = await docClient.send(new GetCommand({
-    TableName: SPRINTS_TABLE,
-    Key: { id: sprintId }
-  }));
-  
-  if (!existing.Item) {
-    return createResponse(404, { error: 'Sprint not found' });
-  }
-  
-  const sprint = existing.Item;
-  const forumPosts = sprint.forumPosts || [];
-  
-  // Find post
-  const postIndex = forumPosts.findIndex(p => p.id === postId);
-  if (postIndex === -1) {
-    return createResponse(404, { error: 'Post not found' });
-  }
-  
-  const post = forumPosts[postIndex];
-  const replies = post.replies || [];
-  
-  // Generate reply ID
-  const replyId = `reply-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
-  
-  const newReply = {
-    id: replyId,
-    postId,
-    userId,
-    userName,
-    userAvatar: userAvatar || undefined,
-    content,
-    createdAt: new Date().toISOString(),
-    likes: 0
-  };
-  
-  // Add reply to array
-  post.replies = [...replies, newReply];
-  forumPosts[postIndex] = post;
-  
-  await docClient.send(new UpdateCommand({
-    TableName: SPRINTS_TABLE,
-    Key: { id: sprintId },
-    UpdateExpression: 'SET forumPosts = :forumPosts, updatedAt = :updatedAt',
-    ExpressionAttributeValues: {
-      ':forumPosts': forumPosts,
-      ':updatedAt': new Date().toISOString()
-    }
-  }));
-  
-  // Fetch updated sprint
-  const updated = await docClient.send(new GetCommand({
-    TableName: SPRINTS_TABLE,
-    Key: { id: sprintId }
-  }));
-  
-  return createResponse(201, { sprint: updated.Item, reply: newReply });
+  const { content } = parseBody(event);
+  if (!content) return createResponse(400, { error: 'Missing required field: content' });
+  const [sprint, author] = await Promise.all([readSprint(sprintId), authorOf(docClient, callerId(event))]);
+  if (!sprint) return notFound('Sprint');
+  if (!author) return createResponse(403, { error: 'Finish setting up your profile before posting.' });
+
+  const reply = { id: newId('reply'), postId, ...author, content, createdAt: new Date().toISOString(), likes: 0 };
+  if (!(await thread(docClient, 'sprint', sprintId).addReply(postId, reply))) return notFound('Post');
+  return respondWithSprint(201, sprintId, event, { reply });
 }
 
-exports.handler = withVerifiedAuth(handleRequest);
+exports.handler = withAccess('sprints', handleRequest);

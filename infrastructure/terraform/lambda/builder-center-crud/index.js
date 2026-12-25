@@ -42,7 +42,7 @@
  * Design notes:
  *
  * 1. Every member and admin route verifies the Cognito ID token's signature
- *    (verifyIdToken, as in campaign-crud). Claiming moves points, and member
+ *    (withAccess in shared/). Claiming moves points, and member
  *    ids are public, so a decoded-but-unverified token is not enough.
  *
  * 2. The claim lock is written in the same transaction as the claim, so only
@@ -78,7 +78,10 @@ const {
   BatchWriteCommand,
   TransactWriteCommand,
 } = require('@aws-sdk/lib-dynamodb');
-const crypto = require('crypto');
+const { withAccess } = require('./shared/access');
+const { callerIsAdmin } = require('./shared/verify-auth');
+const { pointsItems } = require('./shared/points');
+const stages = require('./shared/stages');
 const builder = require('./builder');
 
 const docClient = DynamoDBDocumentClient.from(new DynamoDBClient({}), {
@@ -89,12 +92,9 @@ const TABLE = process.env.BUILDER_CONTENT_TABLE_NAME || 'awsug-builder-content';
 const FEED_TABLE = process.env.BUILDER_FEED_TABLE_NAME || 'awsug-builder-feed';
 const USERS_TABLE = process.env.USERS_TABLE_NAME || 'awsug-users';
 const SPRINTS_TABLE = process.env.SPRINTS_TABLE_NAME || 'awsug-sprints';
+const SPRINT_SUBMISSIONS_TABLE = process.env.SPRINT_SUBMISSIONS_TABLE_NAME || 'awsug-sprint-submissions';
 const SPOTLIGHT_TABLE = process.env.SPOTLIGHT_TABLE_NAME || 'awsug-spotlight';
 const SYNC_FUNCTION_NAME = process.env.SYNC_FUNCTION_NAME || '';
-const ADMIN_EMAILS = (process.env.ADMIN_EMAILS || '')
-  .split(',')
-  .map((s) => s.trim().toLowerCase())
-  .filter(Boolean);
 
 const SETTINGS_KEY = { userId: '__settings__', itemKey: 'config' };
 const SYNC_KEY = { userId: '__sync__', itemKey: 'state' };
@@ -188,88 +188,18 @@ function parseBody(event) {
   }
 }
 
-function authHeader(event) {
-  return event.headers?.Authorization || event.headers?.authorization;
+// ── Sign-in ───────────────────────────────────────────────────────
+/** The verified caller's claims (withAccess checked the token), or null. */
+function claimsOf(event) {
+  const claims = event.verifiedClaims;
+  return claims && !isReservedId(claims.sub) ? claims : null;
 }
 
-// ── Verified sign-in (mirrors campaign-crud) ──────────────────────
-const COGNITO_USER_POOL_ID = process.env.COGNITO_USER_POOL_ID || '';
-const COGNITO_CLIENT_ID = process.env.COGNITO_CLIENT_ID || '';
-const COGNITO_ISSUER = COGNITO_USER_POOL_ID
-  ? `https://cognito-idp.${COGNITO_USER_POOL_ID.split('_')[0]}.amazonaws.com/${COGNITO_USER_POOL_ID}`
-  : '';
-const JWKS_REFETCH_MS = 60 * 1000;
-let jwksCache = null; // { keys, fetchedAt }
-
-async function cognitoSigningKey(kid) {
-  const find = () => (jwksCache ? jwksCache.keys.find((k) => k.kid === kid) : null) || null;
-  let key = find();
-  // An unknown key id usually means Cognito rotated its keys. Refetch, but at
-  // most once a minute, so junk tokens cannot make us hammer the endpoint.
-  if (!key && (!jwksCache || Date.now() - jwksCache.fetchedAt > JWKS_REFETCH_MS)) {
-    const r = await fetch(`${COGNITO_ISSUER}/.well-known/jwks.json`);
-    if (!r.ok) return null;
-    const body = await r.json();
-    jwksCache = { keys: Array.isArray(body?.keys) ? body.keys : [], fetchedAt: Date.now() };
-    key = find();
-  }
-  return key;
-}
-
-/** Claims of a genuine, unexpired ID token from this site's user pool, or null. */
-async function verifyIdToken(header) {
-  if (!COGNITO_ISSUER || !COGNITO_CLIENT_ID) return null;
-  const parts = String(header || '').replace(/^Bearer\s+/i, '').trim().split('.');
-  if (parts.length !== 3) return null;
-  try {
-    const decode = (s) => JSON.parse(Buffer.from(s, 'base64url').toString('utf8'));
-    const head = decode(parts[0]);
-    const claims = decode(parts[1]);
-    if (head.alg !== 'RS256' || typeof head.kid !== 'string') return null;
-    const jwk = await cognitoSigningKey(head.kid);
-    if (!jwk) return null;
-    const signed = crypto.verify(
-      'RSA-SHA256',
-      Buffer.from(`${parts[0]}.${parts[1]}`),
-      crypto.createPublicKey({ key: jwk, format: 'jwk' }),
-      Buffer.from(parts[2], 'base64url'),
-    );
-    if (!signed) return null;
-    const now = Math.floor(Date.now() / 1000);
-    if (claims.iss !== COGNITO_ISSUER || claims.aud !== COGNITO_CLIENT_ID) return null;
-    if (claims.token_use !== 'id' || typeof claims.sub !== 'string') return null;
-    if (isReservedId(claims.sub)) return null;
-    if (typeof claims.exp !== 'number' || now > claims.exp + 60) return null; // 60s clock skew
-    return claims;
-  } catch {
-    return null;
-  }
-}
-
-const ADMIN_ROLE_NAMES = ['admin', 'organiser'];
-
-function hasAdminRole(user) {
-  if (!user) return false;
-  if (ADMIN_ROLE_NAMES.includes(String(user.role || '').toLowerCase())) return true;
-  const roles = Array.isArray(user.roles) ? user.roles : [];
-  return roles.some((r) =>
-    ADMIN_ROLE_NAMES.includes(String((typeof r === 'string' ? r : r?.role) || '').toLowerCase()));
-}
-
-/** { userId } for a verified admin, otherwise { status } with 401 or 403. */
+/** { userId } for an admin, otherwise { status } with 401 or 403. */
 async function verifiedAdmin(event) {
-  const claims = await verifyIdToken(authHeader(event));
+  const claims = claimsOf(event);
   if (!claims) return { status: 401 };
-  const email = String(claims.email || '').toLowerCase();
-  const emailVerified = claims.email_verified === true || claims.email_verified === 'true';
-  if (email && emailVerified && ADMIN_EMAILS.includes(email)) return { userId: claims.sub };
-  try {
-    const r = await docClient.send(new GetCommand({ TableName: USERS_TABLE, Key: { userId: claims.sub } }));
-    if (hasAdminRole(r.Item)) return { userId: claims.sub };
-  } catch {
-    // treated as not an admin
-  }
-  return { status: 403 };
+  return (await callerIsAdmin(event)) ? { userId: claims.sub } : { status: 403 };
 }
 
 function adminDenied(who) {
@@ -489,23 +419,23 @@ async function queryFeed(alias) {
  */
 async function platformContentIds() {
   const ids = new Set();
-  const [sprints, spotlight] = await Promise.all([
+  const [sprints, moved, spotlight] = await Promise.all([
     scanAll({
       TableName: SPRINTS_TABLE,
       ProjectionExpression: '#s',
       ExpressionAttributeNames: { '#s': 'submissions' },
     }),
+    // Submissions have their own table once they have moved (stages.js).
+    stages.posts() === 'new' ? scanAll({ TableName: SPRINT_SUBMISSIONS_TABLE, ProjectionExpression: 'blogUrl' }) : [],
     scanAll({
       TableName: SPOTLIGHT_TABLE,
       ProjectionExpression: '#u',
       ExpressionAttributeNames: { '#u': 'url' },
     }),
   ]);
-  for (const sprint of sprints) {
-    for (const sub of Array.isArray(sprint.submissions) ? sprint.submissions : []) {
-      const id = contentIdInLink(sub?.blogUrl);
-      if (id) ids.add(id);
-    }
+  for (const sub of [...sprints.flatMap((s) => (Array.isArray(s.submissions) ? s.submissions : [])), ...moved]) {
+    const id = contentIdInLink(sub?.blogUrl);
+    if (id) ids.add(id);
   }
   for (const entry of spotlight) {
     const id = contentIdInLink(entry.url);
@@ -610,11 +540,20 @@ function claimer(userId, user, settings, articles) {
   let awarded = awardedSoFar(articles);
   const totals = { claimed: 0, pointsAdded: 0 };
 
+  /** Claim one article, starting again if the member's balance changed meanwhile. */
+  async function claim(article) {
+    for (let attempt = 1; ; attempt += 1) {
+      const result = await claimOnce(article);
+      if (result.reason !== 'try_again' || attempt >= 5) return result;
+      user = (await getUser(userId)) || user;
+    }
+  }
+
   /**
    * existing: a suggested item; or create: a new article (from the feed).
    * type: what it is claimed as. auto: added for a verified link.
    */
-  async function claim({ contentId, existing, create, type, auto = false }) {
+  async function claimOnce({ contentId, existing, create, type, auto = false }) {
     const base = existing || create;
     const chosen = TYPES.includes(type) ? type : typeOf(base);
     const points = pointsFor(base, settings, awarded, chosen);
@@ -670,43 +609,10 @@ function claimer(userId, user, settings, articles) {
     });
     if (points > 0) {
       const reason = `Builder Center ${chosen}: ${base.title}`.slice(0, 200);
-      transactItems.push({
-        Update: {
-          TableName: USERS_TABLE,
-          Key: { userId },
-          // A profile with no redeemablePoints yet starts from its current
-          // points, as the store reads it, then gets the award on top.
-          UpdateExpression:
-            'SET #pt = if_not_exists(#pt, :zero) + :pts, #rp = if_not_exists(#rp, :base) + :pts, ' +
-            '#pl = list_append(if_not_exists(#pl, :empty), :pl), ' +
-            '#ac = list_append(if_not_exists(#ac, :empty), :ac), #ua = :now',
-          ConditionExpression: 'attribute_exists(userId)',
-          ExpressionAttributeNames: {
-            '#pt': 'points', '#rp': 'redeemablePoints', '#pl': 'pointActivities',
-            '#ac': 'activities', '#ua': 'updatedAt',
-          },
-          ExpressionAttributeValues: {
-            ':zero': 0,
-            ':pts': points,
-            ':base': Number(user.points) || 0,
-            ':empty': [],
-            ':pl': [{
-              id: `pa-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`,
-              userId,
-              points,
-              reason,
-              type: 'builder_center',
-              awardedBy: 'system',
-              awardedAt: now,
-              contentId,
-            }],
-            ':ac': [{
-              type: 'points_awarded', points, reason, pointType: 'builder_center', awardedBy: 'system', timestamp: now,
-            }],
-            ':now': now,
-          },
-        },
-      });
+      transactItems.push(...pointsItems({
+        user, points, reason, type: 'builder_center', entryKey: `builder-article#${contentId}`, extra: { contentId }, now,
+        activity: { type: 'points_awarded', points, reason, pointType: 'builder_center', awardedBy: 'system', timestamp: now },
+      }).items);
     }
 
     try {
@@ -735,7 +641,7 @@ function claimer(userId, user, settings, articles) {
 }
 
 async function getUser(userId) {
-  const r = await docClient.send(new GetCommand({ TableName: USERS_TABLE, Key: { userId } }));
+  const r = await docClient.send(new GetCommand({ TableName: USERS_TABLE, Key: { userId }, ConsistentRead: true }));
   return r.Item || null;
 }
 
@@ -772,7 +678,7 @@ function feedToItem(f, { alias, source, matchMethod }) {
 
 // ── Member routes ─────────────────────────────────────────────────
 async function handleMe(event) {
-  const claims = await verifyIdToken(authHeader(event));
+  const claims = claimsOf(event);
   if (!claims) return res(401, { error: 'Sign in again to see your Builder Center articles.' });
   const [settings, items, sync] = await Promise.all([getSettings(), queryUserItems(claims.sub), getSyncState()]);
   const { articles, links, linkBonus } = splitUserItems(items);
@@ -798,7 +704,7 @@ function requestedIds(body) {
 }
 
 async function handleClaim(event) {
-  const claims = await verifyIdToken(authHeader(event));
+  const claims = claimsOf(event);
   if (!claims) return res(401, { error: 'Sign in again to claim your articles.' });
   const userId = claims.sub;
   const body = parseBody(event);
@@ -842,7 +748,7 @@ async function handleClaim(event) {
 }
 
 async function handleMove(event, from, to, extraFor) {
-  const claims = await verifyIdToken(authHeader(event));
+  const claims = claimsOf(event);
   if (!claims) return res(401, { error: 'Sign in again to continue.' });
   const body = parseBody(event);
   if (!body) return res(400, { error: 'Invalid JSON body.' });
@@ -871,7 +777,7 @@ async function putLink(userId, alias, fields) {
 
 /** "This isn't my Builder Center profile": hide its suggestions and skip it from now on. */
 async function handleRejectAlias(event) {
-  const claims = await verifyIdToken(authHeader(event));
+  const claims = claimsOf(event);
   if (!claims) return res(401, { error: 'Sign in again to continue.' });
   const userId = claims.sub;
   const body = parseBody(event);
@@ -899,7 +805,7 @@ async function handleRejectAlias(event) {
 
 /** Undo "this isn't my Builder Center profile". */
 async function handleRestoreAlias(event) {
-  const claims = await verifyIdToken(authHeader(event));
+  const claims = claimsOf(event);
   if (!claims) return res(401, { error: 'Sign in again to continue.' });
   const userId = claims.sub;
   const body = parseBody(event);
@@ -955,41 +861,10 @@ async function awardLinkBonus(userId, alias, user, settings) {
             ConditionExpression: 'attribute_not_exists(itemKey)',
           },
         },
-        {
-          Update: {
-            TableName: USERS_TABLE,
-            Key: { userId },
-            // As in claimer: a profile with no redeemablePoints yet starts from its points.
-            UpdateExpression:
-              'SET #pt = if_not_exists(#pt, :zero) + :pts, #rp = if_not_exists(#rp, :base) + :pts, ' +
-              '#pl = list_append(if_not_exists(#pl, :empty), :pl), ' +
-              '#ac = list_append(if_not_exists(#ac, :empty), :ac), #ua = :now',
-            ConditionExpression: 'attribute_exists(userId)',
-            ExpressionAttributeNames: {
-              '#pt': 'points', '#rp': 'redeemablePoints', '#pl': 'pointActivities',
-              '#ac': 'activities', '#ua': 'updatedAt',
-            },
-            ExpressionAttributeValues: {
-              ':zero': 0,
-              ':pts': points,
-              ':base': Number(user.points) || 0,
-              ':empty': [],
-              ':pl': [{
-                id: `pa-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`,
-                userId,
-                points,
-                reason,
-                type: 'builder_center',
-                awardedBy: 'system',
-                awardedAt: now,
-              }],
-              ':ac': [{
-                type: 'points_awarded', points, reason, pointType: 'builder_center', awardedBy: 'system', timestamp: now,
-              }],
-              ':now': now,
-            },
-          },
-        },
+        ...pointsItems({
+          user, points, reason, type: 'builder_center', entryKey: 'builder-link-bonus', now,
+          activity: { type: 'points_awarded', points, reason, pointType: 'builder_center', awardedBy: 'system', timestamp: now },
+        }).items,
       ],
     }));
   } catch (err) {
@@ -1075,7 +950,7 @@ async function aliasTakenBy(alias, userId) {
 
 /** Look the alias up on Builder Center, for the member to confirm it is their profile. */
 async function lookUpAlias(event) {
-  const claims = await verifyIdToken(authHeader(event));
+  const claims = claimsOf(event);
   if (!claims) return { response: res(401, { error: 'Sign in again to add your Builder Center alias.' }) };
   const body = parseBody(event);
   if (!body) return { response: res(400, { error: 'Invalid JSON body.' }) };
@@ -1156,7 +1031,7 @@ async function handleAliasSave(event) {
  * the article's own page when the sync has not seen it yet.
  */
 async function handleAddArticle(event) {
-  const claims = await verifyIdToken(authHeader(event));
+  const claims = claimsOf(event);
   if (!claims) return res(401, { error: 'Sign in again to add your article.' });
   const userId = claims.sub;
   const body = parseBody(event);
@@ -1242,7 +1117,7 @@ async function handleAddArticle(event) {
 }
 
 async function handleLinkRemove(event) {
-  const claims = await verifyIdToken(authHeader(event));
+  const claims = claimsOf(event);
   if (!claims) return res(401, { error: 'Sign in again to continue.' });
   const body = parseBody(event);
   if (!body) return res(400, { error: 'Invalid JSON body.' });
@@ -1911,7 +1786,7 @@ async function applyToMember(userId, link, { settings, onPlatform, items, aliasO
 }
 
 // ── Router ────────────────────────────────────────────────────────
-exports.handler = async (event, context) => {
+const handleRequest = async (event, context) => {
   // EventBridge, the admin's "sync now" and continuations arrive without httpMethod.
   if (!event.httpMethod) {
     if (event.task === 'sync') return runSync(event, context);
@@ -1966,4 +1841,7 @@ exports.handler = async (event, context) => {
 };
 
 // Exported for local checks.
+// Scheduled and continued syncs have no httpMethod, and pass straight through.
+exports.handler = withAccess('builder-center', handleRequest);
+
 exports._internal = { normalizeRow, pointsFor, awardedSoFar, contentIdInLink, requestedIds };

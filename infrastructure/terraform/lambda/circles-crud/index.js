@@ -1,57 +1,20 @@
 const { DynamoDBClient } = require('@aws-sdk/client-dynamodb');
-const { DynamoDBDocumentClient, PutCommand, GetCommand, UpdateCommand, ScanCommand, QueryCommand, DeleteCommand } = require('@aws-sdk/lib-dynamodb');
-const { withVerifiedAuth, callerId, callerIsAdmin } = require('./verify-auth');
+const { DynamoDBDocumentClient, PutCommand, GetCommand, UpdateCommand, DeleteCommand } = require('@aws-sdk/lib-dynamodb');
+const { withAccess } = require('./shared/access');
+const { callerId, callerIsAdmin } = require('./shared/verify-auth');
+const { scanAll, queryAll } = require('./shared/db');
+const { thread, countOf } = require('./shared/threads');
+const { register, unregister, withPeople, withPeopleAll, removeEvent } = require('./shared/registrations');
+const { authorOf } = require('./shared/people');
 
 const client = new DynamoDBClient({ region: process.env.AWS_REGION });
 const docClient = DynamoDBDocumentClient.from(client);
 
 const GROUPS_TABLE = process.env.CERTIFICATION_GROUPS_TABLE_NAME || 'awsug-circles';
-const USERS_TABLE = process.env.USERS_TABLE_NAME || 'awsug-users';
-
-// Platform roles allowed to moderate ANY circle (pin/unpin a post, add entries
-// by hand to an agent circle). Mirrors ADMIN_ROLES in meetups-crud.
-const ADMIN_ROLES = new Set(['admin', 'organiser']);
-
-// Email allow-list fallback, same convention as users-crud/adminUtils.js.
-const ADMIN_EMAILS = (process.env.ADMIN_EMAILS || '')
-  .split(',')
-  .map((e) => e.trim().toLowerCase())
-  .filter(Boolean);
-
-// Identify the caller from the Authorization header instead of a body field, so
-// a client can't just claim someone else's userId to unlock moderator actions.
-//
-// The token is verified by withVerifiedAuth before the handler runs.
-function getCallerId(event) {
-  return callerId(event);
-}
 
 // A circle's moderators are its own owners plus platform admins/organisers.
-// Returns false (never throws) so callers can treat it as a plain permission
-// check — a failed lookup denies rather than opens the action up.
-async function isModerator(circle, callerId) {
-  if (!callerId) return false;
-  if ((circle.owners || []).includes(callerId)) return true;
-
-  try {
-    const res = await docClient.send(new GetCommand({
-      TableName: USERS_TABLE,
-      Key: { userId: callerId },
-    }));
-    const user = res.Item;
-    if (!user) return false;
-
-    // roles is stored as [{ role: 'organiser', ... }]; tolerate plain strings.
-    const roles = (user.roles || []).map((r) => (typeof r === 'string' ? r : r && r.role));
-    if (roles.some((r) => ADMIN_ROLES.has(r))) return true;
-    if (user.role && ADMIN_ROLES.has(user.role)) return true;
-
-    const email = String(user.email || '').toLowerCase();
-    return !!email && ADMIN_EMAILS.includes(email);
-  } catch (e) {
-    console.error('Moderator lookup failed:', e);
-    return false;
-  }
+async function isModerator(circle, event) {
+  return (circle.owners || []).includes(callerId(event)) || callerIsAdmin(event);
 }
 
 // Agent types an admin may attach to a circle. The UI only ever sends a `type`
@@ -65,7 +28,6 @@ async function isModerator(circle, callerId) {
 // only used if the generated file is missing (e.g. local dev).
 let AGENT_TYPES;
 try {
-  // eslint-disable-next-line import/no-unresolved
   AGENT_TYPES = require('./agent-types.generated.json');
   if (!Array.isArray(AGENT_TYPES) || AGENT_TYPES.length === 0) throw new Error('empty');
 } catch (e) {
@@ -140,31 +102,10 @@ const handleRequest = async (event) => {
     const subAction = routeParts[4]; // like, replies
     const replyId = routeParts[5]; // reply id
 
-    // Every write is by the signed-in member, whatever userId the body names.
-    // Creating, editing and deleting circles is organiser-only; scheduling
-    // sessions is for the circle's moderators.
-    if (method !== 'GET' && resource === 'circles') {
-      const uid = callerId(event);
-      if (!uid) return createResponse(401, { error: 'Please sign in again.' });
-      if (!action && !(await callerIsAdmin(event))) {
-        return createResponse(403, { error: 'Only organisers can do that.' });
-      }
-      if (action === 'sessions') {
-        const g = await docClient.send(new GetCommand({ TableName: GROUPS_TABLE, Key: { id } }));
-        if (g.Item && !(await isModerator(g.Item, uid))) {
-          return createResponse(403, { error: 'Only circle owners and organisers can manage sessions' });
-        }
-      }
-      if (method === 'POST' && action !== 'sessions') {
-        let body = {};
-        try { body = (typeof event.body === 'string' ? JSON.parse(event.body) : event.body) || {}; } catch { body = {}; }
-        event.body = JSON.stringify({ ...body, userId: uid });
-      }
-    }
-
+    // Who may call each route is in shared/access.js.
     if (resource === 'circles') {
       if (method === 'GET' && !id) return await listGroups(event);
-      if (method === 'GET' && id && !action) return await getGroup(id);
+      if (method === 'GET' && id && !action) return await getGroup(id, event);
       if (method === 'POST' && !id) return await createGroup(event);
       if (method === 'PUT' && id && !action) return await updateGroup(id, event);
       if (method === 'DELETE' && id && !action) return await deleteGroup(id);
@@ -180,569 +121,272 @@ const handleRequest = async (event) => {
       if (method === 'POST' && id && action === 'messages' && subId && subAction === 'replies' && replyId && routeParts[6] === 'like') return await toggleReplyLike(id, subId, replyId, event);
       if (method === 'POST' && id && action === 'sessions' && !subId) return await createSession(id, event);
       if (method === 'PUT' && id && action === 'sessions' && subId) return await updateSession(id, subId, event);
-      if (method === 'DELETE' && id && action === 'sessions' && subId) return await deleteSession(id, subId);
+      if (method === 'DELETE' && id && action === 'sessions' && subId) return await deleteSession(id, subId, event);
     }
     
     return createResponse(404, { error: 'Not found' });
   } catch (error) {
+    if (error.statusCode) return createResponse(error.statusCode, { error: error.message });
     console.error('Error:', error);
     return createResponse(500, { error: 'Internal server error', message: error.message });
   }
 };
 
+const parseBody = (event) => (typeof event.body === 'string' ? JSON.parse(event.body) : event.body) || {};
+const notFound = (what) => createResponse(404, { error: `${what} not found` });
+
+async function readGroup(id) {
+  return (await docClient.send(new GetCommand({ TableName: GROUPS_TABLE, Key: { id } }))).Item || null;
+}
+
+/** A circle without its messages, for lists. */
+const summary = ({ messages, ...group }) => ({ ...group, messageCount: countOf('circle', { messages, ...group }) });
+
+/**
+ * A circle as this caller may see it. Messages are for signed-in members;
+ * everyone else gets the count. ?limit=N returns the latest N messages and
+ * `olderThan`, to pass back as ?before= for the ones before them.
+ */
+async function groupFor(event, group) {
+  const full = await withPeople(docClient, 'circle', group);
+  if (!callerId(event)) return { ...summary(full), messages: [], messagesHidden: true };
+  const query = event.queryStringParameters || {};
+  const limit = Math.min(Math.max(parseInt(query.limit, 10) || 0, 0), 200);
+  const { messages, older } = await thread(docClient, 'circle', group.id).load({ parent: group, limit, before: query.before });
+  return { ...summary(full), messages, olderThan: older };
+}
+const respondWithGroup = async (statusCode, id, event, extra = {}) =>
+  createResponse(statusCode, { group: await groupFor(event, await readGroup(id)), ...extra });
+
 async function listGroups(event) {
-  const queryParams = event.queryStringParameters || {};
-  const level = queryParams.level;
-  // ?view=summary leaves out the messages, which are most of the response.
-  // GET /circles/{id} still has them.
-  const view = (groups) => (queryParams.view === 'summary'
-    ? groups.map(({ messages, ...group }) => ({ ...group, messageCount: (messages || []).length }))
-    : groups);
-  
-  if (level) {
-    const result = await docClient.send(new QueryCommand({
+  const { level } = event.queryStringParameters || {};
+  const groups = level
+    ? await queryAll(docClient, {
       TableName: GROUPS_TABLE,
       IndexName: 'level-index',
       KeyConditionExpression: '#level = :level',
       ExpressionAttributeNames: { '#level': 'level' },
-      ExpressionAttributeValues: { ':level': level }
-    }));
-    return createResponse(200, { groups: view(result.Items || []) });
-  }
-  
-  const result = await docClient.send(new ScanCommand({ TableName: GROUPS_TABLE }));
-  return createResponse(200, { groups: view(result.Items || []) });
+      ExpressionAttributeValues: { ':level': level },
+    })
+    : await scanAll(docClient, { TableName: GROUPS_TABLE });
+  // Messages are left out: GET /circles/{id} has them.
+  return createResponse(200, { groups: (await withPeopleAll(docClient, 'circle', groups)).map(summary) });
 }
 
-async function getGroup(id) {
-  const result = await docClient.send(new GetCommand({ TableName: GROUPS_TABLE, Key: { id } }));
-  if (!result.Item) return createResponse(404, { error: 'Group not found' });
-  return createResponse(200, { group: result.Item });
+async function getGroup(id, event) {
+  const group = await readGroup(id);
+  if (!group) return notFound('Group');
+  return createResponse(200, { group: await groupFor(event, group) });
 }
 
 async function createGroup(event) {
-  const body = typeof event.body === 'string' ? JSON.parse(event.body) : event.body;
-  const { name, level, description, ownerId, ownerIds, color } = body;
-  
+  const { name, level, description, ownerId, ownerIds, color } = parseBody(event);
   if (!name || !level || !description) {
     return createResponse(400, { error: 'Missing required fields: name, level, description' });
   }
-  
-  // Support both single ownerId and multiple ownerIds
-  let owners = [];
-  if (ownerIds && Array.isArray(ownerIds) && ownerIds.length > 0) {
-    owners = ownerIds;
-  } else if (ownerId) {
-    owners = [ownerId];
-  } else {
-    return createResponse(400, { error: 'At least one owner is required' });
-  }
-  
+  const owners = Array.isArray(ownerIds) && ownerIds.length > 0 ? ownerIds : [ownerId].filter(Boolean);
+  if (owners.length === 0) return createResponse(400, { error: 'At least one owner is required' });
+
   const id = `group-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`;
   const now = new Date().toISOString();
-  
   const group = {
-    id, name, level, description,
-    members: owners, // Owners are automatically members
-    owners: owners,
-    color: color || 'bg-blue-500',
-    scheduledSessions: [],
-    messages: [],
-    createdAt: now,
-    updatedAt: now
+    id, name, level, description, owners, members: [], messages: [], messageCount: 0,
+    color: color || 'bg-blue-500', scheduledSessions: [], createdAt: now, updatedAt: now,
   };
-  
   await docClient.send(new PutCommand({ TableName: GROUPS_TABLE, Item: group }));
-  return createResponse(201, { group });
+  // Owners are automatically members.
+  await register(docClient, { kind: 'circle', id, userIds: owners, source: 'owner' });
+  return respondWithGroup(201, id, event);
 }
 
 async function updateGroup(id, event) {
-  const body = typeof event.body === 'string' ? JSON.parse(event.body) : event.body;
-  const existing = await docClient.send(new GetCommand({ TableName: GROUPS_TABLE, Key: { id } }));
-  if (!existing.Item) return createResponse(404, { error: 'Group not found' });
-  
-  const { name, description, color, agentConfig } = body;
-  const updates = [];
-  const values = { ':updatedAt': new Date().toISOString() };
-  // Alias every attribute name. Several of these ("name", "level") are
-  // DynamoDB reserved words, and an unaliased reserved word makes the WHOLE
-  // UpdateExpression fail (e.g. editing a circle's level silently 500s because
-  // the form also sends "name"). Routing all attributes through
-  // ExpressionAttributeNames sidesteps the reserved-word list entirely.
-  const names = { '#updatedAt': 'updatedAt' };
+  const body = parseBody(event);
+  const group = await readGroup(id);
+  if (!group) return notFound('Group');
 
-  if (name) { updates.push('#name = :name'); values[':name'] = name; names['#name'] = 'name'; }
-  if (description) { updates.push('#description = :description'); values[':description'] = description; names['#description'] = 'description'; }
-  if (color) { updates.push('#color = :color'); values[':color'] = color; names['#color'] = 'color'; }
-  if (body.level) { updates.push('#level = :level'); values[':level'] = body.level; names['#level'] = 'level'; }
-
+  const fields = {};
+  for (const key of ['name', 'description', 'color', 'level']) if (body[key]) fields[key] = body[key];
   // agentConfig is set/cleared by admins from the UI. Pass null to remove it.
-  if (agentConfig !== undefined) {
-    updates.push('#agentConfig = :agentConfig');
-    names['#agentConfig'] = 'agentConfig';
-    values[':agentConfig'] = agentConfig === null
-      ? null
-      : sanitizeAgentConfig(agentConfig, existing.Item.agentConfig);
+  if (body.agentConfig !== undefined) {
+    fields.agentConfig = body.agentConfig === null ? null : sanitizeAgentConfig(body.agentConfig, group.agentConfig);
   }
-  updates.push('#updatedAt = :updatedAt');
+  await updateGroupFields(id, fields);
+  return respondWithGroup(200, id, event);
+}
 
+/** Every name is aliased: several ("name", "level") are reserved words. */
+async function updateGroupFields(id, fields, condition, conditionValues = {}) {
+  const entries = Object.entries({ ...fields, updatedAt: new Date().toISOString() });
   await docClient.send(new UpdateCommand({
     TableName: GROUPS_TABLE, Key: { id },
-    UpdateExpression: `SET ${updates.join(', ')}`,
-    ExpressionAttributeNames: names,
-    ExpressionAttributeValues: values,
+    UpdateExpression: `SET ${entries.map(([k]) => `#${k} = :${k}`).join(', ')}`,
+    ExpressionAttributeNames: { ...Object.fromEntries(entries.map(([k]) => [`#${k}`, k])), '#id': 'id' },
+    ExpressionAttributeValues: { ...Object.fromEntries(entries.map(([k, v]) => [`:${k}`, v])), ...conditionValues },
+    ConditionExpression: `attribute_exists(#id)${condition ? ` AND ${condition}` : ''}`,
   }));
-  
-  const updated = await docClient.send(new GetCommand({ TableName: GROUPS_TABLE, Key: { id } }));
-  return createResponse(200, { group: updated.Item });
 }
 
 async function deleteGroup(id) {
-  const existing = await docClient.send(new GetCommand({ TableName: GROUPS_TABLE, Key: { id } }));
-  if (!existing.Item) return createResponse(404, { error: 'Group not found' });
+  if (!(await readGroup(id))) return notFound('Group');
   await docClient.send(new DeleteCommand({ TableName: GROUPS_TABLE, Key: { id } }));
+  await thread(docClient, 'circle', id).removeAll();
+  await removeEvent(docClient, 'circle', id);
   return createResponse(200, { message: 'Group deleted successfully' });
 }
 
 async function joinGroup(id, event) {
-  const body = typeof event.body === 'string' ? JSON.parse(event.body) : event.body;
-  const { userId } = body;
-  if (!userId) return createResponse(400, { error: 'userId is required' });
-  
-  const existing = await docClient.send(new GetCommand({ TableName: GROUPS_TABLE, Key: { id } }));
-  if (!existing.Item) return createResponse(404, { error: 'Group not found' });
-  
-  const group = existing.Item;
-  if (group.members.includes(userId)) {
-    return createResponse(400, { error: 'User already a member' });
-  }
-  
-  const updatedMembers = [...group.members, userId];
-  await docClient.send(new UpdateCommand({
-    TableName: GROUPS_TABLE, Key: { id },
-    UpdateExpression: 'SET members = :members, updatedAt = :updatedAt',
-    ExpressionAttributeValues: {
-      ':members': updatedMembers,
-      ':updatedAt': new Date().toISOString()
-    }
-  }));
-  
-  const updated = await docClient.send(new GetCommand({ TableName: GROUPS_TABLE, Key: { id } }));
-  return createResponse(200, { group: updated.Item });
+  const result = await register(docClient, { kind: 'circle', id, userIds: [callerId(event)] });
+  if (result.status === 'not_found') return notFound('Group');
+  if (result.added.length === 0) return createResponse(400, { error: 'User already a member' });
+  return respondWithGroup(200, id, event);
 }
 
 async function leaveGroup(id, event) {
-  const body = typeof event.body === 'string' ? JSON.parse(event.body) : event.body;
-  const { userId } = body;
-  if (!userId) return createResponse(400, { error: 'userId is required' });
-  
-  const existing = await docClient.send(new GetCommand({ TableName: GROUPS_TABLE, Key: { id } }));
-  if (!existing.Item) return createResponse(404, { error: 'Group not found' });
-  
-  const group = existing.Item;
-  if (group.owners.includes(userId)) {
+  const group = await readGroup(id);
+  if (!group) return notFound('Group');
+  if ((group.owners || []).includes(callerId(event))) {
     return createResponse(400, { error: 'Owners cannot leave the group' });
   }
-  
-  const updatedMembers = group.members.filter(m => m !== userId);
-  await docClient.send(new UpdateCommand({
-    TableName: GROUPS_TABLE, Key: { id },
-    UpdateExpression: 'SET members = :members, updatedAt = :updatedAt',
-    ExpressionAttributeValues: {
-      ':members': updatedMembers,
-      ':updatedAt': new Date().toISOString()
-    }
-  }));
-  
-  const updated = await docClient.send(new GetCommand({ TableName: GROUPS_TABLE, Key: { id } }));
-  return createResponse(200, { group: updated.Item });
+  await unregister(docClient, { kind: 'circle', id, userId: callerId(event) });
+  return respondWithGroup(200, id, event);
 }
 
-async function postMessage(id, event) {
-  const body = typeof event.body === 'string' ? JSON.parse(event.body) : event.body;
-  const { userId, userName, userAvatar, content, isPinned, isJobPost } = body;
-  
-  if (!userId || !userName || !content) {
-    return createResponse(400, { error: 'Missing required fields: userId, userName, content' });
-  }
-  
-  const existing = await docClient.send(new GetCommand({ TableName: GROUPS_TABLE, Key: { id } }));
-  if (!existing.Item) return createResponse(404, { error: 'Group not found' });
-  
-  const group = existing.Item;
-  const isAgentPost = String(userId).startsWith('agent-');
-  // Only resolve the caller when a privileged path actually needs it, so plain
-  // member posts keep their single-read cost.
-  const needsModerator = (group.agentConfig && group.agentConfig.enabled && !isAgentPost) || isPinned;
-  const moderator = needsModerator ? await isModerator(group, getCallerId(event)) : false;
+const newId = (prefix) => `${prefix}-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`;
 
-  // Agent circles are broadcast channels: the agent posts automatically, and a
-  // moderator may add an entry by hand (e.g. a job the scraper missed). Regular
-  // members can still reply/like (handled by other routes).
-  if (group.agentConfig && group.agentConfig.enabled && !isAgentPost && !moderator) {
+async function postMessage(id, event) {
+  const { content, isPinned, isJobPost } = parseBody(event);
+  if (!content) return createResponse(400, { error: 'Missing required field: content' });
+  const [group, author] = await Promise.all([readGroup(id), authorOf(docClient, callerId(event))]);
+  if (!group) return notFound('Group');
+  if (!author) return createResponse(403, { error: 'Finish setting up your profile before posting.' });
+
+  const isAgentCircle = Boolean(group.agentConfig && group.agentConfig.enabled);
+  const moderator = isAgentCircle || isPinned ? await isModerator(group, event) : false;
+  // Agent circles are broadcast channels: the agent posts through its own
+  // Lambda, and a moderator may add an entry by hand (e.g. a job the scraper
+  // missed). Members can still reply and like.
+  if (isAgentCircle && !moderator) {
     return createResponse(403, { error: 'This is an agent circle. Top-level posting is disabled; you can reply to the agent\'s updates.' });
   }
 
-  const messageId = `msg-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`;
-  const now = new Date().toISOString();
-  
   const message = {
-    id: messageId, groupId: id, userId, userName,
-    userAvatar: userAvatar || '', content, createdAt: now,
+    id: newId('msg'), groupId: id, ...author, content, createdAt: new Date().toISOString(),
     replies: [], likes: 0, likedBy: [],
-    // Pinning on create is a moderator action; agents pin via the digest Lambda.
-    isPinned: isPinned ? (isAgentPost || moderator) : false,
+    isPinned: Boolean(isPinned && moderator),
     // Marks a hand-added listing so the UI can badge it as a job entry.
     isJobPost: !!isJobPost,
   };
-  
-  const updatedMessages = [...(group.messages || []), message];
-  await docClient.send(new UpdateCommand({
-    TableName: GROUPS_TABLE, Key: { id },
-    UpdateExpression: 'SET messages = :messages, updatedAt = :updatedAt',
-    ExpressionAttributeValues: { ':messages': updatedMessages, ':updatedAt': now }
-  }));
-  
-  const updated = await docClient.send(new GetCommand({ TableName: GROUPS_TABLE, Key: { id } }));
-  return createResponse(201, { group: updated.Item, message });
+  await thread(docClient, 'circle', id).add(message);
+  return respondWithGroup(201, id, event, { message });
 }
 
-async function updateMessage(id, messageId, event) {
-  const body = typeof event.body === 'string' ? JSON.parse(event.body) : event.body;
-  const { content, isPinned } = body;
-  
-  const existing = await docClient.send(new GetCommand({ TableName: GROUPS_TABLE, Key: { id } }));
-  if (!existing.Item) return createResponse(404, { error: 'Group not found' });
-  
-  const group = existing.Item;
-  const messages = group.messages || [];
-  const msgIndex = messages.findIndex(m => m.id === messageId);
-  if (msgIndex === -1) return createResponse(404, { error: 'Message not found' });
+/** Edit or pin a message, or a reply when replyId is given. */
+async function editPost(id, messageId, replyId, event) {
+  const { content, isPinned } = parseBody(event);
+  const [one, many] = replyId ? ['Reply', 'comments'] : ['Message', 'posts'];
+  if (!content && isPinned === undefined) return createResponse(400, { error: 'content or isPinned is required' });
+  const group = await readGroup(id);
+  if (!group) return notFound('Group');
+  const posts = thread(docClient, 'circle', id);
+  const post = await posts.find(messageId, replyId, group);
+  if (!post) return notFound(one);
 
-  const callerId = getCallerId(event);
-  const moderator = await isModerator(group, callerId);
-
-  // Pinning is a moderator action. Content edits stay with the author (a
-  // moderator can edit too).
+  // Moderators pin; authors and moderators edit.
+  const moderator = await isModerator(group, event);
   if (isPinned !== undefined && !moderator) {
-    return createResponse(403, { error: 'Only circle owners and organisers can pin or unpin posts' });
+    return createResponse(403, { error: `Only circle owners and organisers can pin or unpin ${many}` });
   }
-  if (content !== undefined && !moderator && messages[msgIndex].userId !== callerId) {
-    return createResponse(403, { error: 'You can only edit your own posts' });
+  if (content && !moderator && post.userId !== callerId(event)) {
+    return createResponse(403, { error: `You can only edit your own ${many}` });
   }
-  
-  if (content) messages[msgIndex].content = content;
-  if (isPinned !== undefined) messages[msgIndex].isPinned = !!isPinned;
-  messages[msgIndex].updatedAt = new Date().toISOString();
-  
-  await docClient.send(new UpdateCommand({
-    TableName: GROUPS_TABLE, Key: { id },
-    UpdateExpression: 'SET messages = :messages, updatedAt = :updatedAt',
-    ExpressionAttributeValues: { ':messages': messages, ':updatedAt': new Date().toISOString() }
-  }));
-  
-  const updated = await docClient.send(new GetCommand({ TableName: GROUPS_TABLE, Key: { id } }));
-  return createResponse(200, { group: updated.Item });
+  const changed = await posts.edit(messageId, replyId, {
+    ...(content ? { content } : {}), ...(isPinned !== undefined ? { isPinned: !!isPinned } : {}),
+  });
+  if (!changed) return notFound(one);
+  return respondWithGroup(200, id, event);
 }
+const updateMessage = (id, messageId, event) => editPost(id, messageId, null, event);
+const updateReply = editPost;
 
-async function deleteMessage(id, messageId, event) {
-  const existing = await docClient.send(new GetCommand({ TableName: GROUPS_TABLE, Key: { id } }));
-  if (!existing.Item) return createResponse(404, { error: 'Group not found' });
-  
-  const group = existing.Item;
-  const messages = group.messages || [];
-  const updatedMessages = messages.filter(m => m.id !== messageId);
-  
-  if (messages.length === updatedMessages.length) {
-    return createResponse(404, { error: 'Message not found' });
+async function removePost(id, messageId, replyId, event) {
+  const [one, many] = replyId ? ['Reply', 'comments'] : ['Message', 'posts'];
+  const group = await readGroup(id);
+  if (!group) return notFound('Group');
+  const posts = thread(docClient, 'circle', id);
+  const post = await posts.find(messageId, replyId, group);
+  if (!post) return notFound(one);
+  if (post.userId !== callerId(event) && !(await isModerator(group, event))) {
+    return createResponse(403, { error: `You can only delete your own ${many}` });
   }
-  const target = messages.find(m => m.id === messageId);
-  const uid = getCallerId(event);
-  if (target.userId !== uid && !(await isModerator(group, uid))) {
-    return createResponse(403, { error: 'You can only delete your own posts' });
-  }
-  
-  await docClient.send(new UpdateCommand({
-    TableName: GROUPS_TABLE, Key: { id },
-    UpdateExpression: 'SET messages = :messages, updatedAt = :updatedAt',
-    ExpressionAttributeValues: { ':messages': updatedMessages, ':updatedAt': new Date().toISOString() }
-  }));
-  
-  const updated = await docClient.send(new GetCommand({ TableName: GROUPS_TABLE, Key: { id } }));
-  return createResponse(200, { group: updated.Item });
+  if (!(await posts.remove(messageId, replyId))) return notFound(one);
+  return respondWithGroup(200, id, event);
 }
+const deleteMessage = (id, messageId, event) => removePost(id, messageId, null, event);
+const deleteReply = removePost;
 
-async function toggleMessageLike(id, messageId, event) {
-  const body = typeof event.body === 'string' ? JSON.parse(event.body) : event.body;
-  const { userId } = body;
-  if (!userId) return createResponse(400, { error: 'userId is required' });
-  
-  const existing = await docClient.send(new GetCommand({ TableName: GROUPS_TABLE, Key: { id } }));
-  if (!existing.Item) return createResponse(404, { error: 'Group not found' });
-  
-  const group = existing.Item;
-  const messages = group.messages || [];
-  const msgIndex = messages.findIndex(m => m.id === messageId);
-  if (msgIndex === -1) return createResponse(404, { error: 'Message not found' });
-  
-  const message = messages[msgIndex];
-  const likedBy = message.likedBy || [];
-  const hasLiked = likedBy.includes(userId);
-  
-  if (hasLiked) {
-    message.likedBy = likedBy.filter(id => id !== userId);
-    message.likes = Math.max(0, (message.likes || 0) - 1);
-  } else {
-    message.likedBy = [...likedBy, userId];
-    message.likes = (message.likes || 0) + 1;
-  }
-  
-  messages[msgIndex] = message;
-  await docClient.send(new UpdateCommand({
-    TableName: GROUPS_TABLE, Key: { id },
-    UpdateExpression: 'SET messages = :messages, updatedAt = :updatedAt',
-    ExpressionAttributeValues: { ':messages': messages, ':updatedAt': new Date().toISOString() }
-  }));
-  
-  const updated = await docClient.send(new GetCommand({ TableName: GROUPS_TABLE, Key: { id } }));
-  return createResponse(200, { group: updated.Item, liked: !hasLiked });
+async function toggleLike(id, messageId, replyId, event) {
+  if (!(await readGroup(id))) return notFound('Group');
+  const liked = await thread(docClient, 'circle', id).toggleLike(messageId, replyId, callerId(event));
+  if (liked === null) return notFound(replyId ? 'Reply' : 'Message');
+  return respondWithGroup(200, id, event, { liked });
 }
+const toggleMessageLike = (id, messageId, event) => toggleLike(id, messageId, null, event);
+const toggleReplyLike = toggleLike;
 
 async function addReply(id, messageId, event) {
-  const body = typeof event.body === 'string' ? JSON.parse(event.body) : event.body;
-  const { userId, userName, userAvatar, content } = body;
-  
-  if (!userId || !userName || !content) {
-    return createResponse(400, { error: 'Missing required fields: userId, userName, content' });
-  }
-  
-  const existing = await docClient.send(new GetCommand({ TableName: GROUPS_TABLE, Key: { id } }));
-  if (!existing.Item) return createResponse(404, { error: 'Group not found' });
-  
-  const group = existing.Item;
-  const messages = group.messages || [];
-  const msgIndex = messages.findIndex(m => m.id === messageId);
-  if (msgIndex === -1) return createResponse(404, { error: 'Message not found' });
-  
-  const replyId = `reply-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`;
-  const now = new Date().toISOString();
-  
-  const reply = {
-    id: replyId, messageId, userId, userName,
-    userAvatar: userAvatar || '', content, createdAt: now,
-    likes: 0, likedBy: []
-  };
-  
-  messages[msgIndex].replies = [...(messages[msgIndex].replies || []), reply];
-  
-  await docClient.send(new UpdateCommand({
-    TableName: GROUPS_TABLE, Key: { id },
-    UpdateExpression: 'SET messages = :messages, updatedAt = :updatedAt',
-    ExpressionAttributeValues: { ':messages': messages, ':updatedAt': now }
-  }));
-  
-  const updated = await docClient.send(new GetCommand({ TableName: GROUPS_TABLE, Key: { id } }));
-  return createResponse(201, { group: updated.Item, reply });
+  const { content } = parseBody(event);
+  if (!content) return createResponse(400, { error: 'Missing required field: content' });
+  const [group, author] = await Promise.all([readGroup(id), authorOf(docClient, callerId(event))]);
+  if (!group) return notFound('Group');
+  if (!author) return createResponse(403, { error: 'Finish setting up your profile before posting.' });
+  const reply = { id: newId('reply'), messageId, ...author, content, createdAt: new Date().toISOString(), likes: 0, likedBy: [] };
+  if (!(await thread(docClient, 'circle', id).addReply(messageId, reply))) return notFound('Message');
+  return respondWithGroup(201, id, event, { reply });
 }
 
-async function updateReply(id, messageId, replyId, event) {
-  const body = typeof event.body === 'string' ? JSON.parse(event.body) : event.body;
-  const { content, isPinned } = body;
-  if (content === undefined && isPinned === undefined) {
-    return createResponse(400, { error: 'content or isPinned is required' });
+/** Change a circle's sessions, if nobody else has since they were read. */
+async function changeSessions(id, event, change) {
+  for (let attempt = 1; ; attempt += 1) {
+    const group = await readGroup(id);
+    if (!group) return { response: notFound('Group') };
+    if (!(await isModerator(group, event))) {
+      return { response: createResponse(403, { error: 'Only circle owners and organisers can manage sessions' }) };
+    }
+    const next = change(group.scheduledSessions || []);
+    if (!next) return { response: notFound('Session') };
+    try {
+      await updateGroupFields(id, { scheduledSessions: next }, group.scheduledSessions ? '#scheduledSessions = :was' : 'attribute_not_exists(#scheduledSessions)', group.scheduledSessions ? { ':was': group.scheduledSessions } : {});
+      return {};
+    } catch (error) {
+      if (error.name !== 'ConditionalCheckFailedException' || attempt >= 10) throw error;
+    }
   }
-  
-  const existing = await docClient.send(new GetCommand({ TableName: GROUPS_TABLE, Key: { id } }));
-  if (!existing.Item) return createResponse(404, { error: 'Group not found' });
-  
-  const group = existing.Item;
-  const messages = group.messages || [];
-  const msgIndex = messages.findIndex(m => m.id === messageId);
-  if (msgIndex === -1) return createResponse(404, { error: 'Message not found' });
-  
-  const replies = messages[msgIndex].replies || [];
-  const replyIndex = replies.findIndex(r => r.id === replyId);
-  if (replyIndex === -1) return createResponse(404, { error: 'Reply not found' });
-
-  const callerId = getCallerId(event);
-  const moderator = await isModerator(group, callerId);
-
-  // Same split as top-level posts: moderators pin, authors edit.
-  if (isPinned !== undefined && !moderator) {
-    return createResponse(403, { error: 'Only circle owners and organisers can pin or unpin comments' });
-  }
-  if (content !== undefined && !moderator && replies[replyIndex].userId !== callerId) {
-    return createResponse(403, { error: 'You can only edit your own comments' });
-  }
-  
-  if (content !== undefined) replies[replyIndex].content = content;
-  if (isPinned !== undefined) replies[replyIndex].isPinned = !!isPinned;
-  replies[replyIndex].updatedAt = new Date().toISOString();
-  messages[msgIndex].replies = replies;
-  
-  await docClient.send(new UpdateCommand({
-    TableName: GROUPS_TABLE, Key: { id },
-    UpdateExpression: 'SET messages = :messages, updatedAt = :updatedAt',
-    ExpressionAttributeValues: { ':messages': messages, ':updatedAt': new Date().toISOString() }
-  }));
-  
-  const updated = await docClient.send(new GetCommand({ TableName: GROUPS_TABLE, Key: { id } }));
-  return createResponse(200, { group: updated.Item });
-}
-
-async function deleteReply(id, messageId, replyId, event) {
-  const existing = await docClient.send(new GetCommand({ TableName: GROUPS_TABLE, Key: { id } }));
-  if (!existing.Item) return createResponse(404, { error: 'Group not found' });
-  
-  const group = existing.Item;
-  const messages = group.messages || [];
-  const msgIndex = messages.findIndex(m => m.id === messageId);
-  if (msgIndex === -1) return createResponse(404, { error: 'Message not found' });
-  
-  const replies = messages[msgIndex].replies || [];
-  const updatedReplies = replies.filter(r => r.id !== replyId);
-  
-  if (replies.length === updatedReplies.length) {
-    return createResponse(404, { error: 'Reply not found' });
-  }
-  const target = replies.find(r => r.id === replyId);
-  const uid = getCallerId(event);
-  if (target.userId !== uid && !(await isModerator(group, uid))) {
-    return createResponse(403, { error: 'You can only delete your own comments' });
-  }
-  
-  messages[msgIndex].replies = updatedReplies;
-  
-  await docClient.send(new UpdateCommand({
-    TableName: GROUPS_TABLE, Key: { id },
-    UpdateExpression: 'SET messages = :messages, updatedAt = :updatedAt',
-    ExpressionAttributeValues: { ':messages': messages, ':updatedAt': new Date().toISOString() }
-  }));
-  
-  const updated = await docClient.send(new GetCommand({ TableName: GROUPS_TABLE, Key: { id } }));
-  return createResponse(200, { group: updated.Item });
-}
-
-async function toggleReplyLike(id, messageId, replyId, event) {
-  const body = typeof event.body === 'string' ? JSON.parse(event.body) : event.body;
-  const { userId } = body;
-  if (!userId) return createResponse(400, { error: 'userId is required' });
-  
-  const existing = await docClient.send(new GetCommand({ TableName: GROUPS_TABLE, Key: { id } }));
-  if (!existing.Item) return createResponse(404, { error: 'Group not found' });
-  
-  const group = existing.Item;
-  const messages = group.messages || [];
-  const msgIndex = messages.findIndex(m => m.id === messageId);
-  if (msgIndex === -1) return createResponse(404, { error: 'Message not found' });
-  
-  const replies = messages[msgIndex].replies || [];
-  const replyIndex = replies.findIndex(r => r.id === replyId);
-  if (replyIndex === -1) return createResponse(404, { error: 'Reply not found' });
-  
-  const reply = replies[replyIndex];
-  const likedBy = reply.likedBy || [];
-  const hasLiked = likedBy.includes(userId);
-  
-  if (hasLiked) {
-    reply.likedBy = likedBy.filter(id => id !== userId);
-    reply.likes = Math.max(0, (reply.likes || 0) - 1);
-  } else {
-    reply.likedBy = [...likedBy, userId];
-    reply.likes = (reply.likes || 0) + 1;
-  }
-  
-  replies[replyIndex] = reply;
-  messages[msgIndex].replies = replies;
-  
-  await docClient.send(new UpdateCommand({
-    TableName: GROUPS_TABLE, Key: { id },
-    UpdateExpression: 'SET messages = :messages, updatedAt = :updatedAt',
-    ExpressionAttributeValues: { ':messages': messages, ':updatedAt': new Date().toISOString() }
-  }));
-  
-  const updated = await docClient.send(new GetCommand({ TableName: GROUPS_TABLE, Key: { id } }));
-  return createResponse(200, { group: updated.Item, liked: !hasLiked });
 }
 
 async function createSession(id, event) {
-  const body = typeof event.body === 'string' ? JSON.parse(event.body) : event.body;
-  const { title, description, date, time, hostId, hostName, meetingLink } = body;
-  
+  const { title, description, date, time, hostId, hostName, meetingLink } = parseBody(event);
   if (!title || !description || !date || !time || !hostId || !hostName) {
     return createResponse(400, { error: 'Missing required fields: title, description, date, time, hostId, hostName' });
   }
-  
-  const existing = await docClient.send(new GetCommand({ TableName: GROUPS_TABLE, Key: { id } }));
-  if (!existing.Item) return createResponse(404, { error: 'Group not found' });
-  
-  const group = existing.Item;
-  const sessionId = `session-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`;
-  
-  const session = {
-    id: sessionId, groupId: id, title, description, date, time,
-    hostId, hostName, meetingLink: meetingLink || ''
-  };
-  
-  const updatedSessions = [...(group.scheduledSessions || []), session];
-  await docClient.send(new UpdateCommand({
-    TableName: GROUPS_TABLE, Key: { id },
-    UpdateExpression: 'SET scheduledSessions = :sessions, updatedAt = :updatedAt',
-    ExpressionAttributeValues: { ':sessions': updatedSessions, ':updatedAt': new Date().toISOString() }
-  }));
-  
-  const updated = await docClient.send(new GetCommand({ TableName: GROUPS_TABLE, Key: { id } }));
-  return createResponse(201, { group: updated.Item, session });
+  const session = { id: newId('session'), groupId: id, title, description, date, time, hostId, hostName, meetingLink: meetingLink || '' };
+  const { response } = await changeSessions(id, event, (sessions) => [...sessions, session]);
+  return response || respondWithGroup(201, id, event, { session });
 }
 
 async function updateSession(id, sessionId, event) {
-  const body = typeof event.body === 'string' ? JSON.parse(event.body) : event.body;
-  
-  const existing = await docClient.send(new GetCommand({ TableName: GROUPS_TABLE, Key: { id } }));
-  if (!existing.Item) return createResponse(404, { error: 'Group not found' });
-  
-  const group = existing.Item;
-  const sessions = group.scheduledSessions || [];
-  const sessionIndex = sessions.findIndex(s => s.id === sessionId);
-  if (sessionIndex === -1) return createResponse(404, { error: 'Session not found' });
-  
-  const { title, description, date, time, meetingLink } = body;
-  if (title) sessions[sessionIndex].title = title;
-  if (description) sessions[sessionIndex].description = description;
-  if (date) sessions[sessionIndex].date = date;
-  if (time) sessions[sessionIndex].time = time;
-  if (meetingLink !== undefined) sessions[sessionIndex].meetingLink = meetingLink;
-  
-  await docClient.send(new UpdateCommand({
-    TableName: GROUPS_TABLE, Key: { id },
-    UpdateExpression: 'SET scheduledSessions = :sessions, updatedAt = :updatedAt',
-    ExpressionAttributeValues: { ':sessions': sessions, ':updatedAt': new Date().toISOString() }
-  }));
-  
-  const updated = await docClient.send(new GetCommand({ TableName: GROUPS_TABLE, Key: { id } }));
-  return createResponse(200, { group: updated.Item });
+  const body = parseBody(event);
+  const changes = {};
+  for (const key of ['title', 'description', 'date', 'time']) if (body[key]) changes[key] = body[key];
+  if (body.meetingLink !== undefined) changes.meetingLink = body.meetingLink;
+  const { response } = await changeSessions(id, event, (sessions) => (sessions.some((s) => s.id === sessionId)
+    ? sessions.map((s) => (s.id === sessionId ? { ...s, ...changes } : s)) : null));
+  return response || respondWithGroup(200, id, event);
 }
 
-async function deleteSession(id, sessionId) {
-  const existing = await docClient.send(new GetCommand({ TableName: GROUPS_TABLE, Key: { id } }));
-  if (!existing.Item) return createResponse(404, { error: 'Group not found' });
-  
-  const group = existing.Item;
-  const sessions = group.scheduledSessions || [];
-  const updatedSessions = sessions.filter(s => s.id !== sessionId);
-  
-  if (sessions.length === updatedSessions.length) {
-    return createResponse(404, { error: 'Session not found' });
-  }
-  
-  await docClient.send(new UpdateCommand({
-    TableName: GROUPS_TABLE, Key: { id },
-    UpdateExpression: 'SET scheduledSessions = :sessions, updatedAt = :updatedAt',
-    ExpressionAttributeValues: { ':sessions': updatedSessions, ':updatedAt': new Date().toISOString() }
-  }));
-  
-  const updated = await docClient.send(new GetCommand({ TableName: GROUPS_TABLE, Key: { id } }));
-  return createResponse(200, { group: updated.Item });
+async function deleteSession(id, sessionId, event) {
+  const { response } = await changeSessions(id, event, (sessions) => (sessions.some((s) => s.id === sessionId)
+    ? sessions.filter((s) => s.id !== sessionId) : null));
+  return response || respondWithGroup(200, id, event);
 }
 
-exports.handler = withVerifiedAuth(handleRequest);
+exports.handler = withAccess('circles', handleRequest);

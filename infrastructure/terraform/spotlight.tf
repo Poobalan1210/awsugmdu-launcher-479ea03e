@@ -62,28 +62,25 @@ data "archive_file" "spotlight_crud" {
 resource "aws_lambda_function" "spotlight_crud" {
   filename         = data.archive_file.spotlight_crud.output_path
   function_name    = "${var.project_name}-spotlight-crud"
-  role             = aws_iam_role.lambda_execution.arn
+  role             = aws_iam_role.lambda["spotlight-crud"].arn
   handler          = "index.handler"
   source_code_hash = data.archive_file.spotlight_crud.output_base64sha256
-  runtime          = "nodejs20.x"
+  runtime          = local.node_runtime
+  publish          = true
   timeout          = 30
 
   environment {
-    variables = {
-      # Read by verify-auth.js to check sign-in tokens and organiser access.
-      COGNITO_USER_POOL_ID = aws_cognito_user_pool.user_pool.id
-      COGNITO_CLIENT_ID    = aws_cognito_user_pool_client.web_client.id
-      ADMIN_EMAILS         = var.admin_emails
-      SPOTLIGHT_TABLE_NAME = aws_dynamodb_table.spotlight.name
-      USERS_TABLE_NAME     = aws_dynamodb_table.users.name
+    variables = merge(local.lambda_env["spotlight-crud"], {
       # Days an approved submission stays listed in the public spotlight
       SPOTLIGHT_VISIBILITY_DAYS = tostring(var.spotlight_visibility_days)
-    }
+    })
   }
 
   tags = {
     Name = "${var.project_name}-spotlight-crud"
   }
+
+  depends_on = [aws_iam_role_policy.lambda]
 }
 
 # ============================================================
@@ -196,7 +193,7 @@ resource "aws_api_gateway_integration" "spotlight_get_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.spotlight_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["spotlight-crud"].invoke_arn
 }
 
 # /spotlight POST -> Lambda
@@ -207,7 +204,7 @@ resource "aws_api_gateway_integration" "spotlight_post_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.spotlight_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["spotlight-crud"].invoke_arn
 }
 
 # /spotlight OPTIONS -> MOCK
@@ -257,7 +254,7 @@ resource "aws_api_gateway_integration" "spotlight_id_get_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.spotlight_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["spotlight-crud"].invoke_arn
 }
 
 # /spotlight/{id} PUT -> Lambda
@@ -268,7 +265,7 @@ resource "aws_api_gateway_integration" "spotlight_id_put_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.spotlight_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["spotlight-crud"].invoke_arn
 }
 
 # /spotlight/{id} DELETE -> Lambda
@@ -279,7 +276,7 @@ resource "aws_api_gateway_integration" "spotlight_id_delete_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.spotlight_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["spotlight-crud"].invoke_arn
 }
 
 # /spotlight/{id} OPTIONS -> MOCK
@@ -329,7 +326,7 @@ resource "aws_api_gateway_integration" "spotlight_id_review_post_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.spotlight_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["spotlight-crud"].invoke_arn
 }
 
 # /spotlight/{id}/review OPTIONS -> MOCK

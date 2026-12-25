@@ -1,5 +1,5 @@
 const { ScanCommand } = require('@aws-sdk/lib-dynamodb');
-const { hasAdminRole } = require('./verify-auth');
+const { hasAdminRole } = require('./shared/verify-auth');
 
 const ADMIN_EMAILS = (process.env.ADMIN_EMAILS || '')
   .split(',')

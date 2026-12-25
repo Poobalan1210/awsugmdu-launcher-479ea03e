@@ -1,0 +1,10 @@
+# For ./deploy.sh --env staging. See backend/staging.hcl.example.
+environment  = "staging" # also the end of the API's address
+app_url      = "https://staging.example.com"
+email_from   = "test@example.com" # on a domain verified in SES in that account
+admin_emails = "you@example.com"
+
+allowed_cors_origins = ["http://localhost:8080", "https://staging.example.com"]
+
+# No AI digest agents in staging.
+agent_runtime_arns = []

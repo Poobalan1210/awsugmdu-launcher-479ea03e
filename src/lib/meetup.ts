@@ -120,8 +120,8 @@ export function normalizeMeetupProfileUrl(input: string): string {
   input = input.trim();
   
   // If it's already a full URL, return as is
-  if (input.startsWith('http://') || input.startsWith('https://')) {
-    return input;
+  if (/^https?:\/\//i.test(input)) {
+    return input.replace(/^http:/i, 'https:');
   }
   
   // If it starts with //, add https:
@@ -136,19 +136,6 @@ export function normalizeMeetupProfileUrl(input: string): string {
   
   // Otherwise, assume it's a partial URL and prepend https://www.meetup.com/
   return `https://www.meetup.com/${input}`;
-}
-
-/**
- * Get pending Meetup verifications (for admin use)
- * In production, this should fetch from your backend
- */
-export function getPendingMeetupVerifications(): MeetupVerificationRequest[] {
-  try {
-    const pending = localStorage.getItem('pendingMeetupVerifications');
-    return pending ? JSON.parse(pending) : [];
-  } catch {
-    return [];
-  }
 }
 
 /**

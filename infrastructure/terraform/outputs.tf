@@ -3,7 +3,7 @@
 
 output "environment_variables" {
   description = "Environment variables for .env.local"
-  value = <<-EOT
+  value       = <<-EOT
     VITE_AWS_REGION=${var.aws_region}
     VITE_COGNITO_USER_POOL_ID=${aws_cognito_user_pool.user_pool.id}
     VITE_COGNITO_CLIENT_ID=${aws_cognito_user_pool_client.web_client.id}

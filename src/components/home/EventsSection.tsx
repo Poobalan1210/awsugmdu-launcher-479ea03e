@@ -10,7 +10,7 @@ import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { NextEventNotice } from '@/components/common/NextEventNotice';
 import { getMeetups, isEventOpen } from '@/lib/meetups';
-import { Meetup } from '@/data/mockData';
+import { Meetup } from '@/lib/types';
 
 const getEventTypeBadge = (type: string) => {
   switch (type) {

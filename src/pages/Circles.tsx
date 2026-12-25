@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import { Link, useSearchParams, useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Header } from '@/components/layout/Header';
@@ -18,12 +18,12 @@ import { normalizeUrl } from '@/lib/utils';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { useAuth } from '@/contexts/AuthContext';
 import { getMeetupsByCertificationGroup } from '@/lib/meetups';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { listCircles, joinCircle, postGroupMessage, getCircle, addMessageReply, toggleMessageLike, toggleReplyLike, groupAgentPostsByDigest, updateGroupMessage, updateMessageReply, deleteGroupMessage, deleteMessageReply } from '@/lib/circles';
 import { AddJobDialog } from '@/components/circles/AddJobDialog';
 import { authHref } from '@/lib/redirect';
 import { confirmAction } from '@/lib/confirm';
-import { memberListQuery } from '@/lib/userProfile';
+import { membersQuery } from '@/lib/userProfile';
 import { profilePath } from '@/lib/profileSlug';
 import { markdownToPlainText } from '@/lib/markdown';
 
@@ -162,14 +162,32 @@ function GroupDetail({ group: initialGroup, onBack }: { group: Circle; onBack: (
   // Remembers which ?digest= link we've already focused, so a later data
   // refetch doesn't fight the user by re-collapsing sections they reopened.
   const handledDigestLink = useRef<string | null>(null);
+  const handledMessageLink = useRef<string | null>(null);
 
-  // Fetch fresh group data
-  const { data: group = initialGroup, isPlaceholderData: loadingMessages, isError: messagesFailed } = useQuery({
-    queryKey: ['circle', initialGroup.id],
-    queryFn: () => getCircle(initialGroup.id),
-    placeholderData: initialGroup, // The list item, which has no messages
+  // The latest messages, and older ones as they are asked for. Reading them
+  // depends on being signed in, so that is part of the key.
+  const {
+    data: pages,
+    isPlaceholderData: loadingMessages,
+    isError: messagesFailed,
+    hasNextPage: hasOlder,
+    isFetchingNextPage: loadingOlder,
+    fetchNextPage: loadOlder,
+  } = useInfiniteQuery({
+    queryKey: ['circle', initialGroup.id, user?.id ?? null],
+    queryFn: ({ pageParam }) => getCircle(initialGroup.id, { before: pageParam }),
+    initialPageParam: null as string | null,
+    getNextPageParam: (page) => page.olderThan ?? null,
+    placeholderData: { pages: [initialGroup], pageParams: [null] }, // The list item, which has no messages
     staleTime: 0, // Always refetch
   });
+  const group = useMemo<Circle>(() => {
+    const [latest, ...older] = pages?.pages ?? [initialGroup];
+    if (older.length === 0) return latest;
+    // An old pinned message is both on the first page and in its own place.
+    const messages = new Map([latest, ...older].flatMap((page) => page.messages).map((m) => [m.id, m]));
+    return { ...latest, messages: [...messages.values()].sort((a, b) => a.createdAt.localeCompare(b.createdAt)) };
+  }, [pages, initialGroup]);
 
   const isOwner = user && group.owners.includes(user.id);
   const isMember = user && group.members.includes(user.id);
@@ -183,8 +201,7 @@ function GroupDetail({ group: initialGroup, onBack }: { group: Circle; onBack: (
   const canModerate = !!(isOwner || isPlatformAdmin);
   const isJobsCircle = group.agentConfig?.type === 'aws-jobs';
 
-  // Names and photos come from the shared member list.
-  const { data: allMembers = [], isLoading: loadingMembers } = useQuery(memberListQuery);
+  const { data: allMembers = [], isLoading: loadingMembers } = useQuery(membersQuery([...group.owners, ...group.members]));
   const membersById = new Map(allMembers.map((member) => [member.id, member]));
   const lookUp = (ids: string[]) => ids.flatMap((id) => membersById.get(id) ?? []);
   const ownerDetails = lookUp(group.owners);
@@ -202,6 +219,20 @@ function GroupDetail({ group: initialGroup, onBack }: { group: Circle; onBack: (
     const messageId = searchParams.get('message');
     const replyId = searchParams.get('reply');
     const digestId = searchParams.get('digest');
+
+    // The link can be to something older than what is loaded: keep loading
+    // until it turns up.
+    const isLoaded = (!messageId || !!replyId || group.messages.some((m) => m.id === messageId))
+      && (!replyId || group.messages.some((m) => m.replies?.some((r) => r.id === replyId)))
+      && (!digestId || groupAgentPostsByDigest(group.messages).has(digestId));
+    if (!isLoaded) {
+      if (hasOlder && !loadingOlder && !messagesFailed) loadOlder();
+      return;
+    }
+    // Only once: loading more messages must not jump back here.
+    const target = replyId || messageId;
+    if (!digestId && (!target || handledMessageLink.current === target)) return;
+    if (!digestId) handledMessageLink.current = target;
 
     if (digestId && handledDigestLink.current !== digestId) {
       // A shared digest link: focus that one section. Collapse every other
@@ -259,7 +290,7 @@ function GroupDetail({ group: initialGroup, onBack }: { group: Circle; onBack: (
         }, 2000);
       }, 500);
     }
-  }, [searchParams, group.messages]);
+  }, [searchParams, group.messages, hasOlder, loadingOlder, messagesFailed, loadOlder]);
 
   // Default newest agent digest expanded, older ones collapsed. Only applies to
   // digest groups we haven't seen yet, so it never overrides the user's clicks.
@@ -383,6 +414,12 @@ function GroupDetail({ group: initialGroup, onBack }: { group: Circle; onBack: (
     if (last && last.month === month) last.digests.push(entry);
     else digestsByMonth.push({ month, digests: [entry] });
   }
+
+  const olderButton = hasOlder && (
+    <Button variant="outline" className="w-full" disabled={loadingOlder} onClick={() => loadOlder()}>
+      {loadingOlder ? 'Loading…' : 'Load older messages'}
+    </Button>
+  );
 
   // Build a shareable deep link to a single digest section and copy it.
   const handleShareDigest = (digestKey: string) => {
@@ -634,8 +671,14 @@ function GroupDetail({ group: initialGroup, onBack }: { group: Circle; onBack: (
                 )
               ) : (
                 <div className="p-4 rounded-lg bg-muted/50 text-center">
-                  <p className="text-muted-foreground mb-3">Please login to post messages</p>
-                  <Button onClick={() => navigate(authHref('/login', `/circles?group=${group.id}`))}>Login to Post</Button>
+                  <p className="text-muted-foreground mb-3">
+                    {group.messagesHidden && group.messageCount
+                      ? `Sign in to read ${group.messageCount === 1 ? 'the message' : `all ${group.messageCount} messages`} and join in.`
+                      : 'Please login to post messages'}
+                  </p>
+                  <Button onClick={() => navigate(authHref('/login', `/circles?${searchParams}`))}>
+                    {group.messagesHidden ? 'Sign in' : 'Login to Post'}
+                  </Button>
                 </div>
               )}
 
@@ -671,6 +714,10 @@ function GroupDetail({ group: initialGroup, onBack }: { group: Circle; onBack: (
 
               {/* Regular Messages & Agent Digests */}
               <div className="space-y-4">
+                {/* Messages run oldest first, but digests newest first, so an agent
+                    circle has this button at the end. */}
+                {!isAgentCircle && olderButton}
+
                 {/* Non-agent regular messages, with chat-style day separators */}
                 {regularMessages.map((message, idx) => {
                   const dayKey = new Date(message.createdAt).toDateString();
@@ -741,6 +788,7 @@ function GroupDetail({ group: initialGroup, onBack }: { group: Circle; onBack: (
                     Show less
                   </Button>
                 )}
+                {isAgentCircle && olderButton}
               </div>
 
               {(loadingMessages || (messagesFailed && group.messages.length === 0)) && (
@@ -749,7 +797,7 @@ function GroupDetail({ group: initialGroup, onBack }: { group: Circle; onBack: (
                 </p>
               )}
 
-              {!loadingMessages && !messagesFailed && group.messages.length === 0 && (
+              {!loadingMessages && !messagesFailed && !group.messagesHidden && group.messages.length === 0 && (
                 <div className="text-center py-12">
                   <MessageSquare className="h-12 w-12 text-muted-foreground mx-auto mb-4" />
                   <p className="text-muted-foreground">No messages yet. Start the conversation!</p>

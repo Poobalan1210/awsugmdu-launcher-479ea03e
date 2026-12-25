@@ -14,12 +14,13 @@ import { motion } from 'framer-motion';
 import { CollegeTask, College, getAllCollegeTasks } from '@/lib/colleges';
 import { toast } from 'sonner';
 import { useAuth } from '@/contexts/AuthContext';
-import { SubmitTaskDialog } from '@/components/college-champs/SubmitTaskDialog';
+import { SubmitTaskDialog } from '@/components/groups/SubmitTaskDialog';
+import { collegeApi } from '@/lib/colleges';
 import { ShareButton } from '@/components/common/ShareButton';
 import { generateCollegeRankShare, generateCollegeActivityShare } from '@/lib/sharing';
 import { profilePath } from '@/lib/profileSlug';
 import { useQueryClient } from '@tanstack/react-query';
-import { memberListQuery } from '@/lib/userProfile';
+import { membersQuery } from '@/lib/userProfile';
 import { isEventOpen } from '@/lib/meetups';
 
 const containerVariants = {
@@ -214,15 +215,15 @@ function CollegeDetailView({ college, rank }: { college: College, rank: number }
     const fetchMembers = async () => {
       try {
         setLoadingMembers(true);
-        const allUsers = await queryClient.fetchQuery(memberListQuery);
+        const found = await queryClient.fetchQuery(membersQuery([...college.members, college.champsLeadId]));
 
         // Filter to get only members of this college
-        const members = allUsers.filter(user => college.members.includes(user.id));
+        const members = found.filter(user => college.members.includes(user.id));
         setMemberDetails(members);
 
         // Find the champs lead
         if (college.champsLeadId) {
-          const lead = allUsers.find(user => user.id === college.champsLeadId);
+          const lead = found.find(user => user.id === college.champsLeadId);
           setChampsLead(lead || null);
         }
       } catch (error) {
@@ -829,7 +830,9 @@ function CollegeDetailView({ college, rank }: { college: College, rank: number }
           open={submitDialogOpen}
           onOpenChange={setSubmitDialogOpen}
           task={selectedTask}
-          collegeId={college.id}
+          groupId={college.id}
+          api={collegeApi}
+          uploadFolder="college-logos"
           onSuccess={() => {
             toast.success('Task submitted successfully!');
             setSubmitDialogOpen(false);

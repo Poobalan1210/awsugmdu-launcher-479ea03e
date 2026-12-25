@@ -139,59 +139,6 @@ resource "aws_dynamodb_table" "campaign_setup_codes" {
 }
 
 # ------------------------------------------
-# IAM
-# ------------------------------------------
-resource "aws_iam_role_policy" "lambda_campaign" {
-  name = "${var.project_name}-lambda-campaign-policy"
-  role = aws_iam_role.lambda_execution.id
-
-  policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [
-      {
-        Effect = "Allow"
-        Action = [
-          "dynamodb:PutItem",
-          "dynamodb:GetItem",
-          "dynamodb:UpdateItem",
-          "dynamodb:DeleteItem",
-          "dynamodb:Query",
-          "dynamodb:Scan",
-        ]
-        Resource = [
-          aws_dynamodb_table.campaign_participation.arn,
-          "${aws_dynamodb_table.campaign_participation.arn}/index/*",
-          aws_dynamodb_table.campaign_setup_codes.arn,
-          # Needed to mint a Kironomics identity for a first-time participant
-          # and to hand back an existing token during code claim.
-          aws_dynamodb_table.kironomics.arn,
-          "${aws_dynamodb_table.kironomics.arn}/index/*",
-        ]
-      },
-      {
-        # Display names and admin role checks, and UpdateItem to add a claimed
-        # prize coupon's points (handleClaimPrize, in a transaction).
-        Effect   = "Allow"
-        Action   = ["dynamodb:GetItem", "dynamodb:UpdateItem"]
-        Resource = [aws_dynamodb_table.users.arn]
-      },
-      {
-        # A prize is claimed as a store order for the winner's prize item:
-        # read the items, take one from stock, write the order.
-        Effect   = "Allow"
-        Action   = ["dynamodb:GetItem", "dynamodb:Scan", "dynamodb:UpdateItem"]
-        Resource = [aws_dynamodb_table.store_items.arn]
-      },
-      {
-        Effect   = "Allow"
-        Action   = ["dynamodb:PutItem"]
-        Resource = [aws_dynamodb_table.orders.arn]
-      },
-    ]
-  })
-}
-
-# ------------------------------------------
 # LAMBDA
 # ------------------------------------------
 data "archive_file" "campaign_crud" {
@@ -204,10 +151,11 @@ data "archive_file" "campaign_crud" {
 resource "aws_lambda_function" "campaign_crud" {
   filename         = data.archive_file.campaign_crud.output_path
   function_name    = "${var.project_name}-campaign-crud"
-  role             = aws_iam_role.lambda_execution.arn
+  role             = aws_iam_role.lambda["campaign-crud"].arn
   handler          = "index.handler"
   source_code_hash = data.archive_file.campaign_crud.output_base64sha256
-  runtime          = "nodejs20.x"
+  runtime          = local.node_runtime
+  publish          = true
 
   # The sweep makes ~5 GitHub calls per repo, serially. 300s covers a cohort of
   # a few hundred with headroom; API requests finish well inside 30s.
@@ -215,32 +163,20 @@ resource "aws_lambda_function" "campaign_crud" {
   memory_size = 512
 
   environment {
-    variables = {
-      PARTICIPATION_TABLE_NAME = aws_dynamodb_table.campaign_participation.name
-      SETUP_CODES_TABLE_NAME   = aws_dynamodb_table.campaign_setup_codes.name
-      KIRONOMICS_TABLE_NAME    = aws_dynamodb_table.kironomics.name
-      USERS_TABLE_NAME         = aws_dynamodb_table.users.name
-      GITHUB_TOKEN             = var.github_token
-      ADMIN_EMAILS             = var.admin_emails
-      DEFAULT_CAMPAIGN_ID      = var.campaign_default_id
-      REMINDER_SIGNING_SECRET  = var.reminder_signing_secret
-      SES_FROM_EMAIL           = "info@awsugmdu.in"
-      APP_URL                  = "https://www.awsugmdu.in"
-      # College names for College Champs and Cloud Club members in the admin list.
-      COLLEGES_TABLE_NAME    = aws_dynamodb_table.colleges.name
-      CLOUD_CLUBS_TABLE_NAME = aws_dynamodb_table.cloud_clubs.name
-      # Lets admin routes verify the sign-in token's signature, not just read it.
-      COGNITO_USER_POOL_ID = aws_cognito_user_pool.user_pool.id
-      COGNITO_CLIENT_ID    = aws_cognito_user_pool_client.web_client.id
-      # Prize coupons are claimed as store orders for the prize item.
-      STORE_ITEMS_TABLE_NAME = aws_dynamodb_table.store_items.name
-      ORDERS_TABLE_NAME      = aws_dynamodb_table.orders.name
-    }
+    variables = merge(local.lambda_env["campaign-crud"], {
+      GITHUB_TOKEN            = var.github_token
+      DEFAULT_CAMPAIGN_ID     = var.campaign_default_id
+      REMINDER_SIGNING_SECRET = var.reminder_signing_secret
+      SES_FROM_EMAIL          = var.email_from
+      APP_URL                 = var.app_url
+    })
   }
 
   tags = {
     Name = "${var.project_name}-campaign-crud"
   }
+
+  depends_on = [aws_iam_role_policy.lambda]
 }
 
 resource "aws_cloudwatch_log_group" "campaign_crud_logs" {
@@ -290,7 +226,7 @@ resource "aws_api_gateway_integration" "campaign_any_lambda" {
   http_method             = aws_api_gateway_method.campaign_any.http_method
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.campaign_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["campaign-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "campaign_proxy_any_lambda" {
@@ -299,7 +235,7 @@ resource "aws_api_gateway_integration" "campaign_proxy_any_lambda" {
   http_method             = aws_api_gateway_method.campaign_proxy_any.http_method
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.campaign_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["campaign-crud"].invoke_arn
 }
 
 resource "aws_lambda_permission" "apigw_campaign" {
@@ -328,7 +264,7 @@ resource "aws_cloudwatch_event_rule" "campaign_sweep" {
 resource "aws_cloudwatch_event_target" "campaign_sweep" {
   rule      = aws_cloudwatch_event_rule.campaign_sweep.name
   target_id = "campaign-crud"
-  arn       = aws_lambda_function.campaign_crud.arn
+  arn       = aws_lambda_alias.live["campaign-crud"].arn
 
   input = jsonencode({
     campaignId = var.campaign_default_id
@@ -363,7 +299,7 @@ resource "aws_cloudwatch_event_rule" "campaign_reminders" {
 resource "aws_cloudwatch_event_target" "campaign_reminders" {
   rule      = aws_cloudwatch_event_rule.campaign_reminders.name
   target_id = "campaign-crud-reminders"
-  arn       = aws_lambda_function.campaign_crud.arn
+  arn       = aws_lambda_alias.live["campaign-crud"].arn
 
   input = jsonencode({
     task       = "reminders"

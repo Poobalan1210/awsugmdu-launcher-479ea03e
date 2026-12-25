@@ -23,6 +23,8 @@ const { randomUUID } = require('crypto');
 
 // Auto-loaded agent registry. Each agent is a self-contained module in ./agents.
 const { AGENTS } = require('./agents');
+const { thread } = require('./shared/threads');
+const stages = require('./shared/stages');
 
 const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 const agentCore = new BedrockAgentCoreClient({});
@@ -36,6 +38,8 @@ const FREQUENCY_MS = {
 };
 
 exports.handler = async () => {
+  // Messages are being moved: the next run posts, since nothing is stamped.
+  if (stages.posts() === 'paused') return { ok: true, processed: 0, paused: true };
   const circles = await scanAgentCircles();
   const now = Date.now();
   const due = circles.filter((c) => isDue(c.agentConfig, now));
@@ -115,50 +119,36 @@ async function invokeAgent(agent) {
 // ---- posting ---------------------------------------------------------------
 // `posts` is an array of { content, pinned } — one lead + one per item.
 async function postIntoCircle(circle, cfg, posts) {
-  const now = new Date().toISOString();
   const botUserId = `agent-${cfg.type}`;
   const botName = cfg.botName || 'AWS News Digest';
   const mode = cfg.mode || 'append';
   const digestRunId = `digest-${randomUUID().slice(0, 8)}`; // Tag all posts from this run
 
-  let messages = circle.messages || [];
+  const posted = thread(ddb, 'circle', circle.id);
+
+  const earlier = mode === 'replace' ? (await posted.load()).messages.filter((m) => m.userId === botUserId) : [];
+
+  // Stamp each post a few ms apart so their order is stable.
+  const start = Date.now();
+  await posted.add(...posts.map((p, i) => buildMessage({
+    circle,
+    botUserId,
+    botName,
+    content: p.content,
+    now: new Date(start + i).toISOString(),
+    pinned: !!p.pinned,
+    digestRunId, // Tag this post with the digest run
+    isLead: !!p.isLead, // Mark the digest's lead/summary post
+  })));
 
   // In replace mode, clear this bot's previous posts so the circle always shows
   // just the latest run (no pile-up). Other users' messages are untouched.
-  if (mode === 'replace') {
-    messages = messages.filter((m) => m.userId !== botUserId);
-  }
-
-  // Stamp each post a few ms apart so createdAt ordering is stable.
-  let i = 0;
-  for (const p of posts) {
-    const ts = new Date(Date.now() + i).toISOString();
-    messages.push(buildMessage({
-      circle,
-      botUserId,
-      botName,
-      content: p.content,
-      now: ts,
-      pinned: !!p.pinned,
-      digestRunId, // Tag this post with the digest run
-      isLead: !!p.isLead, // Mark the digest's lead/summary post
-    }));
-    i += 1;
-  }
-
-  await ddb.send(
-    new UpdateCommand({
-      TableName: CIRCLES_TABLE,
-      Key: { id: circle.id },
-      UpdateExpression: 'SET messages = :messages, updatedAt = :updatedAt',
-      ExpressionAttributeValues: { ':messages': messages, ':updatedAt': now },
-    })
-  );
+  for (const m of earlier) await posted.remove(m.id);
 }
 
 function buildMessage({ circle, botUserId, botName, content, now, pinned, digestRunId, isLead }) {
   return {
-    id: `msg-${Date.now()}-${randomUUID().slice(0, 8)}`,
+    id: `msg-${Date.parse(now)}-${randomUUID().slice(0, 8)}`,
     groupId: circle.id,
     userId: botUserId,
     userName: botName,

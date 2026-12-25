@@ -1,12 +1,15 @@
 const { DynamoDBClient } = require('@aws-sdk/client-dynamodb');
-const { DynamoDBDocumentClient, PutCommand, GetCommand, UpdateCommand, DeleteCommand, ScanCommand, QueryCommand } = require('@aws-sdk/lib-dynamodb');
-const { withVerifiedAuth, callerId, callerIsAdmin } = require('./verify-auth');
+const { DynamoDBDocumentClient, PutCommand, GetCommand, UpdateCommand, DeleteCommand } = require('@aws-sdk/lib-dynamodb');
+const { withAccess } = require('./shared/access');
+const { callerId, callerIsAdmin, callerIsTeam, reviewPointsProblem } = require('./shared/verify-auth');
+const { scanAll, queryAll } = require('./shared/db');
+const { authorOf } = require('./shared/people');
+const { saveWithPoints } = require('./shared/points');
 
 const client = new DynamoDBClient({ region: process.env.AWS_REGION });
 const docClient = DynamoDBDocumentClient.from(client);
 
 const SPOTLIGHT_TABLE = process.env.SPOTLIGHT_TABLE_NAME || 'awsug-spotlight';
-const USERS_TABLE = process.env.USERS_TABLE_NAME || 'awsug-users';
 
 // How long an approved submission stays listed in the public spotlight.
 const VISIBILITY_DAYS = parseInt(process.env.SPOTLIGHT_VISIBILITY_DAYS || '30', 10);
@@ -37,6 +40,22 @@ function withVisibility(item) {
     expired: Date.now() >= expiresMs,
   };
 }
+
+// What everyone sees of an approved submission. The review itself is for the
+// submitter and the reviewers.
+const PUBLIC_FIELDS = [
+  'id', 'userId', 'userName', 'userAvatar', 'title', 'description', 'type', 'url', 'imageUrl', 'tags', 'status', 'points',
+  'submittedAt', 'createdAt', 'publishedAt', 'expiresAt', 'expired',
+];
+
+/** A submission as this caller may see it, or null when it isn't theirs to see. */
+function shownTo(submission, { userId, isTeam }) {
+  const full = withVisibility(submission);
+  if (isTeam || submission.userId === userId) return full;
+  if (submission.status !== 'approved') return null;
+  return Object.fromEntries(PUBLIC_FIELDS.filter((f) => full[f] !== undefined).map((f) => [f, full[f]]));
+}
+const viewer = async (event) => ({ userId: callerId(event), isTeam: await callerIsTeam(event) });
 
 // Helper function to generate CORS headers
 function getCorsHeaders() {
@@ -85,18 +104,7 @@ const handleRequest = async (event) => {
     const id = routeParts[1];
     const action = routeParts[2]; // 'review'
 
-    // Every write needs a signed-in member, and is made as them: the userId
-    // and reviewedBy in the body are replaced with the verified caller.
-    if (method !== 'GET') {
-      const uid = callerId(event);
-      if (!uid) return createResponse(401, { error: 'Please sign in again.' });
-      if (action === 'review' && !(await callerIsAdmin(event))) {
-        return createResponse(403, { error: 'Only organisers can review submissions.' });
-      }
-      let body = {};
-      try { body = (typeof event.body === 'string' ? JSON.parse(event.body) : event.body) || {}; } catch { body = {}; }
-      event.body = JSON.stringify(action === 'review' ? { ...body, reviewedBy: uid } : { ...body, userId: uid });
-    }
+    // Who may call each route is in shared/access.js.
 
     if (resource === 'spotlight') {
       if (method === 'GET' && !id) {
@@ -116,7 +124,7 @@ const handleRequest = async (event) => {
         return await deleteSubmission(id, event);
       } else if (method === 'GET' && id && !action) {
         // GET /spotlight/{id} — Get single submission
-        return await getSubmission(id);
+        return await getSubmission(id, event);
       }
     }
 
@@ -137,39 +145,21 @@ async function listSubmissions(event) {
   const queryParams = event.queryStringParameters || {};
   const { status, userId } = queryParams;
 
+  const byIndex = (IndexName, field, value) => queryAll(docClient, {
+    TableName: SPOTLIGHT_TABLE, IndexName, KeyConditionExpression: '#k = :v',
+    ExpressionAttributeNames: { '#k': field }, ExpressionAttributeValues: { ':v': value },
+  });
   let submissions;
-
-  if (status) {
-    // Query by status using GSI
-    const result = await docClient.send(new QueryCommand({
-      TableName: SPOTLIGHT_TABLE,
-      IndexName: 'status-index',
-      KeyConditionExpression: '#status = :status',
-      ExpressionAttributeNames: { '#status': 'status' },
-      ExpressionAttributeValues: { ':status': status }
-    }));
-    submissions = result.Items || [];
-  } else if (userId) {
-    // Query by userId using GSI
-    const result = await docClient.send(new QueryCommand({
-      TableName: SPOTLIGHT_TABLE,
-      IndexName: 'userId-index',
-      KeyConditionExpression: 'userId = :userId',
-      ExpressionAttributeValues: { ':userId': userId }
-    }));
-    submissions = result.Items || [];
-  } else {
-    // Scan all
-    const result = await docClient.send(new ScanCommand({
-      TableName: SPOTLIGHT_TABLE
-    }));
-    submissions = result.Items || [];
-  }
+  if (userId) submissions = await byIndex('userId-index', 'userId', userId);
+  else if (status) submissions = await byIndex('status-index', 'status', status);
+  else submissions = await scanAll(docClient, { TableName: SPOTLIGHT_TABLE });
+  if (status) submissions = submissions.filter((s) => s.status === status);
 
   // Sort by submittedAt descending
   submissions.sort((a, b) => new Date(b.submittedAt) - new Date(a.submittedAt));
 
-  const decorated = submissions.map(withVisibility);
+  const who = await viewer(event);
+  const decorated = submissions.map((s) => shownTo(s, who)).filter(Boolean);
 
   // The public listing opts in to dropping submissions past their window.
   // Owner ("My Submissions") and admin views omit the flag and see everything.
@@ -182,28 +172,21 @@ async function listSubmissions(event) {
 }
 
 // Get single submission
-async function getSubmission(id) {
-  const result = await docClient.send(new GetCommand({
-    TableName: SPOTLIGHT_TABLE,
-    Key: { id }
-  }));
-
-  if (!result.Item) {
-    return createResponse(404, { error: 'Spotlight submission not found' });
-  }
-
-  return createResponse(200, { submission: withVisibility(result.Item) });
+async function getSubmission(id, event) {
+  const { Item } = await docClient.send(new GetCommand({ TableName: SPOTLIGHT_TABLE, Key: { id } }));
+  const submission = Item && shownTo(Item, await viewer(event));
+  return submission ? createResponse(200, { submission }) : createResponse(404, { error: 'Spotlight submission not found' });
 }
 
 // Create a new spotlight submission
 async function createSubmission(event) {
   const body = typeof event.body === 'string' ? JSON.parse(event.body) : event.body;
 
-  const { userId, userName, userAvatar, title, description, type, url, imageUrl, tags } = body;
+  const { title, description, type, url, imageUrl, tags } = body || {};
 
-  if (!userId || !userName || !title || !description || !type || !url) {
+  if (!title || !description || !type || !url) {
     return createResponse(400, {
-      error: 'Missing required fields: userId, userName, title, description, type, url'
+      error: 'Missing required fields: title, description, type, url'
     });
   }
 
@@ -213,14 +196,15 @@ async function createSubmission(event) {
     return createResponse(400, { error: 'Type must be one of: project, blog, video, other' });
   }
 
+  const author = await authorOf(docClient, callerId(event));
+  if (!author) return createResponse(403, { error: 'Finish setting up your profile before submitting.' });
+
   const id = `spotlight-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
   const now = new Date().toISOString();
 
   const submission = {
     id,
-    userId,
-    userName,
-    ...(userAvatar && { userAvatar }),
+    ...author,
     title,
     description,
     type,
@@ -251,11 +235,8 @@ const OWNER_EDITABLE_STATUSES = ['pending', 'rejected'];
 async function updateSubmission(id, event) {
   const body = typeof event.body === 'string' ? JSON.parse(event.body) : event.body;
 
-  const { userId, title, description, type, url, imageUrl, tags } = body || {};
-
-  if (!userId) {
-    return createResponse(400, { error: 'Missing required field: userId' });
-  }
+  const { title, description, type, url, imageUrl, tags } = body || {};
+  const userId = callerId(event);
 
   if (!title || !description || !type || !url) {
     return createResponse(400, {
@@ -334,8 +315,10 @@ async function updateSubmission(id, event) {
     TableName: SPOTLIGHT_TABLE,
     Key: { id },
     UpdateExpression: updateExpression,
-    ExpressionAttributeNames: names,
-    ExpressionAttributeValues: values
+    // It may have been approved while it was being edited.
+    ConditionExpression: '#status = :was',
+    ExpressionAttributeNames: { ...names, '#status': 'status' },
+    ExpressionAttributeValues: { ...values, ':was': submission.status }
   }));
 
   const updated = await docClient.send(new GetCommand({
@@ -350,11 +333,8 @@ async function updateSubmission(id, event) {
 async function reviewSubmission(id, event) {
   const body = typeof event.body === 'string' ? JSON.parse(event.body) : event.body;
 
-  const { status, points, adminNotes, reviewedBy, reviewerName } = body;
-
-  if (!status || !reviewedBy) {
-    return createResponse(400, { error: 'Missing required fields: status, reviewedBy' });
-  }
+  const { status, points, adminNotes, reviewerName } = body || {};
+  const reviewedBy = callerId(event);
 
   if (!['approved', 'rejected'].includes(status)) {
     return createResponse(400, { error: 'Status must be either "approved" or "rejected"' });
@@ -378,94 +358,44 @@ async function reviewSubmission(id, event) {
     return createResponse(400, { error: 'Submission has already been reviewed' });
   }
 
-  const awardedPoints = status === 'approved' ? (points || 0) : 0;
+  if (submission.userId === reviewedBy && !(await callerIsAdmin(event))) {
+    return createResponse(403, { error: 'Someone else has to review your own submission.' });
+  }
+
+  const awardedPoints = status === 'approved' ? Number(points || 0) : 0;
+  const problem = await reviewPointsProblem(event, awardedPoints);
+  if (problem) return createResponse(400, { error: problem });
   const now = new Date().toISOString();
 
-  // Update submission
-  const updateExpression = 'SET #status = :status, points = :points, reviewedBy = :reviewedBy, reviewedAt = :reviewedAt, updatedAt = :updatedAt' +
-    (reviewerName ? ', reviewerName = :reviewerName' : '') +
-    (adminNotes ? ', adminNotes = :adminNotes' : '');
-
-  const expressionAttributeValues = {
-    ':status': status,
-    ':points': awardedPoints,
-    ':reviewedBy': reviewedBy,
-    ':reviewedAt': now,
-    ':updatedAt': now,
-  };
-
-  if (reviewerName) expressionAttributeValues[':reviewerName'] = reviewerName;
-  if (adminNotes) expressionAttributeValues[':adminNotes'] = adminNotes;
-
-  await docClient.send(new UpdateCommand({
+  // The review and the points it earns are saved together.
+  const review = { Update: {
     TableName: SPOTLIGHT_TABLE,
     Key: { id },
-    UpdateExpression: updateExpression,
+    UpdateExpression: 'SET #status = :status, points = :points, reviewedBy = :reviewedBy, reviewedAt = :now, updatedAt = :now' +
+      (reviewerName ? ', reviewerName = :reviewerName' : '') +
+      (adminNotes ? ', adminNotes = :adminNotes' : ''),
+    ConditionExpression: '#status = :pending',
     ExpressionAttributeNames: { '#status': 'status' },
-    ExpressionAttributeValues: expressionAttributeValues
-  }));
-
-  // If approved with points, update user's points and activities
-  if (status === 'approved' && awardedPoints > 0) {
-    try {
-      const userResult = await docClient.send(new GetCommand({
-        TableName: USERS_TABLE,
-        Key: { userId: submission.userId }
-      }));
-
-      if (userResult.Item) {
-        const user = userResult.Item;
-        const currentPoints = user.points || 0;
-        const currentRedeemable = user.redeemablePoints ?? currentPoints;
-        const newPoints = currentPoints + awardedPoints;
-        const newRedeemable = currentRedeemable + awardedPoints;
-        const pointActivities = user.pointActivities || [];
-        const activities = user.activities || [];
-
-        // Create point activity record
-        const pointActivity = {
-          id: `pa-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`,
-          userId: submission.userId,
-          points: awardedPoints,
-          reason: `Community Spotlight approved: ${submission.title}`,
-          type: 'submission',
-          awardedBy: reviewedBy,
-          awardedAt: now
-        };
-        pointActivities.push(pointActivity);
-
-        // Create general activity entry
-        activities.push({
-          type: 'submission_approved',
-          spotlightId: id,
-          spotlightTitle: submission.title,
-          points: awardedPoints,
-          reviewedBy,
-          timestamp: now,
-          description: `Community Spotlight "${submission.title}" approved`
-        });
-
-        // Update user
-        await docClient.send(new UpdateCommand({
-          TableName: USERS_TABLE,
-          Key: { userId: user.userId },
-          UpdateExpression: 'SET points = :points, redeemablePoints = :redeemablePoints, pointActivities = :pointActivities, activities = :activities, updatedAt = :updatedAt',
-          ExpressionAttributeValues: {
-            ':points': newPoints,
-            ':redeemablePoints': newRedeemable,
-            ':pointActivities': pointActivities,
-            ':activities': activities,
-            ':updatedAt': now
-          }
-        }));
-
-        console.log(`Awarded ${awardedPoints} points to user ${submission.userId} for spotlight ${id}`);
-      }
-    } catch (pointsError) {
-      console.error('Error awarding points:', pointsError);
-      // Don't fail the review just because points didn't update
-    }
-  }
+    ExpressionAttributeValues: {
+      ':status': status, ':points': awardedPoints, ':reviewedBy': reviewedBy, ':now': now, ':pending': 'pending',
+      ...(reviewerName ? { ':reviewerName': reviewerName } : {}),
+      ...(adminNotes ? { ':adminNotes': adminNotes } : {}),
+    },
+  } };
+  const saved = await saveWithPoints(docClient, [review], {
+    userId: submission.userId,
+    points: awardedPoints,
+    entryKey: `spotlight#${id}`,
+    type: 'submission',
+    reason: `Community Spotlight approved: ${submission.title}`,
+    awardedBy: reviewedBy,
+    activity: {
+      type: 'submission_approved', spotlightId: id, spotlightTitle: submission.title, points: awardedPoints, reviewedBy, timestamp: now,
+      description: `Community Spotlight "${submission.title}" approved`,
+    },
+    now,
+  });
+  if (!saved) return createResponse(409, { error: 'Someone else just reviewed this submission. Refresh to see it.' });
 
   // Fetch updated submission
   const updated = await docClient.send(new GetCommand({
@@ -503,4 +433,4 @@ async function deleteSubmission(id, event) {
   return createResponse(200, { message: 'Spotlight submission deleted successfully', id });
 }
 
-exports.handler = withVerifiedAuth(handleRequest);
+exports.handler = withAccess('spotlight', handleRequest);

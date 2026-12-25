@@ -3,21 +3,22 @@ const {
   DynamoDBDocumentClient,
   PutCommand,
   GetCommand,
-  ScanCommand,
   UpdateCommand,
-  DeleteCommand,
-  QueryCommand
+  DeleteCommand
 } = require('@aws-sdk/lib-dynamodb');
-const { v4: uuidv4 } = require('uuid');
+const { randomUUID } = require('crypto');
 
 const client = new DynamoDBClient({});
 const docClient = DynamoDBDocumentClient.from(client);
 
 const EVENTS_TABLE = process.env.AWS_EVENTS_TABLE_NAME;
 const SUBMISSIONS_TABLE = process.env.AWS_EVENT_SUBMISSIONS_TABLE_NAME;
-const USERS_TABLE = process.env.USERS_TABLE_NAME;
 
-const { withVerifiedAuth, callerId, callerIsAdmin } = require('./verify-auth');
+const { withAccess } = require('./shared/access');
+const { callerId, callerIsAdmin } = require('./shared/verify-auth');
+const { scanAll, queryAll } = require('./shared/db');
+const { authorOf } = require('./shared/people');
+const { saveWithPoints } = require('./shared/points');
 
 const headers = {
   'Access-Control-Allow-Origin': '*',
@@ -37,30 +38,23 @@ const handleRequest = async (event) => {
     const resource = event.resource;
     const method = event.httpMethod;
 
-    // Everything except reads and a member's own submission is organiser-only.
-    const isMemberSubmission = resource === '/aws-events/{id}/submissions' && method === 'POST';
-    if (method !== 'GET' && !isMemberSubmission && !(await callerIsAdmin(event))) {
-      return { statusCode: 403, headers, body: JSON.stringify({ message: 'Only organisers can do that.' }) };
-    }
-    if (isMemberSubmission && !callerId(event)) {
-      return { statusCode: 401, headers, body: JSON.stringify({ message: 'Please sign in again.' }) };
-    }
+    // Who may call each route is in shared/access.js.
 
     // Route: /aws-events
     if (resource === '/aws-events') {
       if (method === 'GET') {
-        const result = await docClient.send(new ScanCommand({ TableName: EVENTS_TABLE }));
+        const events = await scanAll(docClient, { TableName: EVENTS_TABLE });
         return {
           statusCode: 200,
           headers,
-          body: JSON.stringify(result.Items)
+          body: JSON.stringify(events)
         };
       }
       
       if (method === 'POST') {
         const body = JSON.parse(event.body);
         const newEvent = {
-          id: uuidv4(),
+          id: randomUUID(),
           title: body.title,
           description: body.description,
           date: body.date,
@@ -138,30 +132,33 @@ const handleRequest = async (event) => {
       const eventId = event.pathParameters.id;
 
       if (method === 'GET') {
-        const result = await docClient.send(new QueryCommand({
+        const submissions = await queryAll(docClient, {
           TableName: SUBMISSIONS_TABLE,
           IndexName: 'EventIdIndex',
           KeyConditionExpression: 'eventId = :eventId',
           ExpressionAttributeValues: { ':eventId': eventId }
-        }));
-
+        });
         return {
           statusCode: 200,
           headers,
-          body: JSON.stringify(result.Items)
+          body: JSON.stringify(submissions)
         };
       }
 
       if (method === 'POST') {
         const body = JSON.parse(event.body);
         
+        // A member submits for themselves; an organiser may submit for anyone.
+        const userId = (await callerIsAdmin(event)) ? (body.userId || callerId(event)) : callerId(event);
+        const author = await authorOf(docClient, userId);
+        if (!author) {
+          return { statusCode: 403, headers, body: JSON.stringify({ message: 'Finish setting up your profile before submitting.' }) };
+        }
+
         const submission = {
-          id: uuidv4(),
+          id: randomUUID(),
           eventId: eventId,
-          // A member submits for themselves; an organiser may submit for anyone.
-          userId: (await callerIsAdmin(event)) ? (body.userId || callerId(event)) : callerId(event),
-          userName: body.userName,
-          userAvatar: body.userAvatar,
+          ...author,
           linkedInUrl: body.linkedInUrl,
           photoUrl: body.photoUrl,
           status: 'pending',
@@ -184,18 +181,18 @@ const handleRequest = async (event) => {
     // Route: /aws-events/submissions/pending
     if (resource === '/aws-events/submissions/pending') {
       if (method === 'GET') {
-        const result = await docClient.send(new QueryCommand({
+        const pending = await queryAll(docClient, {
           TableName: SUBMISSIONS_TABLE,
           IndexName: 'StatusIndex',
           KeyConditionExpression: '#status = :status',
           ExpressionAttributeNames: { '#status': 'status' },
           ExpressionAttributeValues: { ':status': 'pending' }
-        }));
+        });
 
         return {
           statusCode: 200,
           headers,
-          body: JSON.stringify(result.Items)
+          body: JSON.stringify(pending)
         };
       }
     }
@@ -217,88 +214,50 @@ const handleRequest = async (event) => {
         if (!submission) {
           return { statusCode: 404, headers, body: JSON.stringify({ message: 'Submission not found' }) };
         }
-        // Approving twice must not award the points twice.
-        const alreadyApproved = submission.status === 'approved';
+        if (!['approved', 'rejected'].includes(status)) {
+          return { statusCode: 400, headers, body: JSON.stringify({ message: 'Status must be either "approved" or "rejected"' }) };
+        }
+        const reviewedBy = callerId(event);
+        if (submission.userId === reviewedBy && !(await callerIsAdmin(event))) {
+          return { statusCode: 403, headers, body: JSON.stringify({ message: 'Someone else has to review your own submission.' }) };
+        }
+        if (submission.status === 'approved') {
+          return { statusCode: 409, headers, body: JSON.stringify({ message: 'This submission is already approved.' }) };
+        }
 
-        // 2. Update submission
-        const result = await docClient.send(new UpdateCommand({
+        // 2. Save the review and the event's points together
+        const { Item: awsEvent } = await docClient.send(new GetCommand({ TableName: EVENTS_TABLE, Key: { id: submission.eventId } }));
+        const points = status === 'approved' ? Number(awsEvent?.points) || 0 : 0;
+        const reason = `Attendance approved for ${awsEvent?.title}`;
+        const now = new Date().toISOString();
+        const review = { status, reviewedBy, reviewerName: reviewerName || 'Admin', reviewedAt: now };
+        const saved = await saveWithPoints(docClient, [{ Update: {
           TableName: SUBMISSIONS_TABLE,
           Key: { id: submissionId },
-          UpdateExpression: 'set #status = :status, reviewedBy = :reviewedBy, reviewerName = :reviewerName, reviewedAt = :reviewedAt',
+          UpdateExpression: 'SET #status = :status, reviewedBy = :reviewedBy, reviewerName = :reviewerName, reviewedAt = :reviewedAt',
+          ConditionExpression: '#status = :was',
           ExpressionAttributeNames: { '#status': 'status' },
           ExpressionAttributeValues: {
-            ':status': status,
-            ':reviewedBy': callerId(event),
-            ':reviewerName': reviewerName || 'Admin',
-            ':reviewedAt': new Date().toISOString()
-          },
-          ReturnValues: 'ALL_NEW'
-        }));
-
-        // 3. Award points if approved
-        if (status === 'approved' && !alreadyApproved) {
-          // Get event to find points
-          const getEventResult = await docClient.send(new GetCommand({
-            TableName: EVENTS_TABLE,
-            Key: { id: submission.eventId }
-          }));
-          
-          const awsEvent = getEventResult.Item;
-          const pointsToAward = awsEvent ? (awsEvent.points || 0) : 0;
-
-          if (pointsToAward > 0) {
-            const userResult = await docClient.send(new GetCommand({
-              TableName: USERS_TABLE,
-              Key: { userId: submission.userId }
-            }));
-            
-            if (userResult.Item) {
-              const user = userResult.Item;
-              const currentPoints = user.points || 0;
-              const pointActivities = user.pointActivities || [];
-              const activities = user.activities || [];
-              
-              const newActivity = {
-                id: `pa-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`,
-                userId: submission.userId,
-                points: pointsToAward,
-                reason: `Attendance approved for ${awsEvent.title}`,
-                type: 'event',
-                awardedBy: callerId(event),
-                awardedAt: new Date().toISOString()
-              };
-              
-              pointActivities.push(newActivity);
-              
-              activities.push({
-                type: 'points_awarded',
-                points: pointsToAward,
-                reason: `Attendance approved for ${awsEvent.title}`,
-                pointType: 'event',
-                awardedBy: callerId(event),
-                timestamp: new Date().toISOString()
-              });
-
-              await docClient.send(new UpdateCommand({
-                TableName: USERS_TABLE,
-                Key: { userId: submission.userId },
-                UpdateExpression: 'set points = :points, redeemablePoints = :redeemablePoints, pointActivities = :pointActivities, activities = :activities, updatedAt = :updatedAt',
-                ExpressionAttributeValues: {
-                  ':points': currentPoints + pointsToAward,
-                  ':redeemablePoints': (user.redeemablePoints ?? currentPoints) + pointsToAward,
-                  ':pointActivities': pointActivities,
-                  ':activities': activities,
-                  ':updatedAt': new Date().toISOString()
-                }
-              }));
-            }
+            ':status': status, ':reviewedBy': reviewedBy, ':reviewerName': review.reviewerName, ':reviewedAt': now, ':was': submission.status
           }
+        } }], {
+          userId: submission.userId,
+          points,
+          entryKey: `aws-event#${submissionId}`,
+          type: 'event',
+          reason,
+          awardedBy: reviewedBy,
+          activity: { type: 'points_awarded', points, reason, pointType: 'event', awardedBy: reviewedBy, timestamp: now },
+          now
+        });
+        if (!saved) {
+          return { statusCode: 409, headers, body: JSON.stringify({ message: 'Someone else just reviewed this submission. Refresh to see it.' }) };
         }
 
         return {
           statusCode: 200,
           headers,
-          body: JSON.stringify(result.Attributes)
+          body: JSON.stringify({ ...submission, ...review })
         };
       }
     }
@@ -319,4 +278,4 @@ const handleRequest = async (event) => {
   }
 };
 
-exports.handler = withVerifiedAuth(handleRequest);
+exports.handler = withAccess('aws-events', handleRequest);

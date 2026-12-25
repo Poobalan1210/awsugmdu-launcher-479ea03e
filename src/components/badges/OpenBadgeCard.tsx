@@ -20,7 +20,7 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip';
 import { Badge as BadgeUI } from '@/components/ui/badge';
-import { Badge, User } from '@/data/mockData';
+import { Badge, User } from '@/lib/types';
 import {
   downloadBadgeAssertion,
   downloadBakedBadge,
@@ -124,7 +124,7 @@ export function OpenBadgeCard({
                     Open Badge
                   </BadgeUI>
                   <span className="text-xs text-muted-foreground">
-                    {format(parseISO(badge.earnedDate), 'MMM d, yyyy')}
+                    {badge.earnedDate ? format(parseISO(badge.earnedDate), 'MMM d, yyyy') : 'Date not recorded'}
                   </span>
                 </div>
               </div>
@@ -137,7 +137,7 @@ export function OpenBadgeCard({
               className="mt-3 w-full flex items-center justify-between text-xs text-muted-foreground hover:text-foreground transition-colors"
               aria-expanded={expanded}
             >
-              <span className="text-left">Criteria: {badge.criteria.description}</span>
+              <span className="text-left">Criteria: {badge.criteria?.description}</span>
               {expanded ? (
                 <ChevronUp className="h-3 w-3 flex-shrink-0 ml-1" />
               ) : (
@@ -159,7 +159,7 @@ export function OpenBadgeCard({
                 </p>
                 <p>
                   <span className="font-medium text-foreground">Issued:</span>{' '}
-                  {format(parseISO(badge.earnedDate), 'MMMM d, yyyy')}
+                  {badge.earnedDate ? format(parseISO(badge.earnedDate), 'MMMM d, yyyy') : 'Date not recorded'}
                 </p>
                 <div className="flex items-center gap-3 mt-2">
                   <Link

@@ -22,7 +22,7 @@ import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from '@/components/ui/select';
 
-import { Hackathon, HackathonStatus, HackathonSubmission, HackathonTeam, Meetup, MemberExperienceLevel, MemberProfile, TeamJoinPolicy } from '@/data/mockData';
+import { Hackathon, HackathonStatus, HackathonSubmission, HackathonTeam, Meetup, MemberExperienceLevel, MemberProfile, TeamJoinPolicy } from '@/lib/types';
 import { getMeetupsByHackathon } from '@/lib/meetups';
 import { getHackathons, getHackathon, getHackathonTeams, getHackathonSubmissions, registerForHackathon, requestHackathonKitDownload, saveKitDownload, requestTeamApiKey, type TeamApiKey, createTeam, updateTeam, deleteTeam, joinTeamByCode, leaveTeam, removeTeamMember, inviteToTeam, revokeInvite, respondToInvite, requestToJoinTeam, respondToJoinRequest, submitHackathonWork, findUserTeam, isTeamLead, isSubmissionOpen, isRegistrationOpen, isSoloHackathon, TEAM_JOIN_POLICY_SUMMARY, EXPERIENCE_LEVELS, EXPERIENCE_LEVEL_LABELS, EXPERIENCE_LEVEL_SHORT, EXPERIENCE_LEVEL_STYLES, teamSkills, teamExperienceSpread, availableSkillFilters, teamMatchesSkill } from '@/lib/hackathons';
 import { uploadFileToS3 } from '@/lib/s3Upload';
@@ -1942,7 +1942,7 @@ function SubmitTab({ hackathon, myTeam, mySubmission, onSubmitted }: {
       const pending = Object.values(files).flat();
       let uploaded: string[] = [];
       if (pending.length > 0) {
-        uploaded = await Promise.all(pending.map(file => uploadFileToS3(file, 'meetup-posters')));
+        uploaded = await Promise.all(pending.map(file => uploadFileToS3(file, 'submission-files')));
       }
 
       await submitHackathonWork(hackathon.id, {

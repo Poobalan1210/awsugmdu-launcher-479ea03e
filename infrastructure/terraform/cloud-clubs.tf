@@ -60,53 +60,22 @@ data "archive_file" "cloud_clubs_crud" {
 resource "aws_lambda_function" "cloud_clubs_crud" {
   filename         = data.archive_file.cloud_clubs_crud.output_path
   function_name    = "${var.project_name}-cloud-clubs-crud"
-  role             = aws_iam_role.lambda_execution.arn
+  role             = aws_iam_role.lambda["cloud-clubs-crud"].arn
   handler          = "index.handler"
   source_code_hash = data.archive_file.cloud_clubs_crud.output_base64sha256
-  runtime          = "nodejs20.x"
+  runtime          = local.node_runtime
+  publish          = true
   timeout          = 30
 
   environment {
-    variables = {
-      # Read by verify-auth.js to check sign-in tokens and organiser access.
-      COGNITO_USER_POOL_ID   = aws_cognito_user_pool.user_pool.id
-      COGNITO_CLIENT_ID      = aws_cognito_user_pool_client.web_client.id
-      ADMIN_EMAILS           = var.admin_emails
-      CLOUD_CLUBS_TABLE_NAME = aws_dynamodb_table.cloud_clubs.name
-      USERS_TABLE_NAME       = aws_dynamodb_table.users.name
-    }
+    variables = local.lambda_env["cloud-clubs-crud"]
   }
 
   tags = {
     Name = "${var.project_name}-cloud-clubs-crud"
   }
-}
 
-# Update Lambda DynamoDB policy to include cloud_clubs table
-resource "aws_iam_role_policy" "lambda_cloud_clubs_dynamodb" {
-  name = "${var.project_name}-lambda-cloud_clubs-dynamodb-policy"
-  role = aws_iam_role.lambda_execution.id
-
-  policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [
-      {
-        Effect = "Allow"
-        Action = [
-          "dynamodb:PutItem",
-          "dynamodb:GetItem",
-          "dynamodb:UpdateItem",
-          "dynamodb:DeleteItem",
-          "dynamodb:Query",
-          "dynamodb:Scan"
-        ]
-        Resource = [
-          aws_dynamodb_table.cloud_clubs.arn,
-          "${aws_dynamodb_table.cloud_clubs.arn}/index/*"
-        ]
-      }
-    ]
-  })
+  depends_on = [aws_iam_role_policy.lambda]
 }
 
 # API Gateway Resources for Colleges
@@ -274,7 +243,7 @@ resource "aws_api_gateway_integration" "cloud_clubs_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.cloud_clubs_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["cloud-clubs-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "cloud_clubs_post_lambda" {
@@ -284,7 +253,7 @@ resource "aws_api_gateway_integration" "cloud_clubs_post_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.cloud_clubs_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["cloud-clubs-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "cloud_clubs_options" {
@@ -305,7 +274,7 @@ resource "aws_api_gateway_integration" "cloud_clubs_id_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.cloud_clubs_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["cloud-clubs-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "cloud_clubs_id_put_lambda" {
@@ -315,7 +284,7 @@ resource "aws_api_gateway_integration" "cloud_clubs_id_put_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.cloud_clubs_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["cloud-clubs-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "cloud_clubs_id_delete_lambda" {
@@ -325,7 +294,7 @@ resource "aws_api_gateway_integration" "cloud_clubs_id_delete_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.cloud_clubs_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["cloud-clubs-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "cloud_clubs_id_options" {
@@ -346,7 +315,7 @@ resource "aws_api_gateway_integration" "cloud_clubs_id_tasks_post_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.cloud_clubs_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["cloud-clubs-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "cloud_clubs_id_tasks_options" {
@@ -367,7 +336,7 @@ resource "aws_api_gateway_integration" "cloud_clubs_id_tasks_taskid_put_lambda" 
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.cloud_clubs_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["cloud-clubs-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "cloud_clubs_id_tasks_taskid_delete_lambda" {
@@ -377,7 +346,7 @@ resource "aws_api_gateway_integration" "cloud_clubs_id_tasks_taskid_delete_lambd
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.cloud_clubs_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["cloud-clubs-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "cloud_clubs_id_tasks_taskid_options" {
@@ -398,7 +367,7 @@ resource "aws_api_gateway_integration" "cloud_clubs_id_events_post_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.cloud_clubs_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["cloud-clubs-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "cloud_clubs_id_events_options" {
@@ -419,7 +388,7 @@ resource "aws_api_gateway_integration" "cloud_clubs_id_members_post_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.cloud_clubs_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["cloud-clubs-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "cloud_clubs_id_members_delete_lambda" {
@@ -429,7 +398,7 @@ resource "aws_api_gateway_integration" "cloud_clubs_id_members_delete_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.cloud_clubs_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["cloud-clubs-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "cloud_clubs_id_members_options" {
@@ -650,7 +619,7 @@ resource "aws_api_gateway_integration" "cloud_clubs_id_assign_tasks_post_lambda"
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.cloud_clubs_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["cloud-clubs-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "cloud_clubs_id_assign_tasks_options" {
@@ -721,7 +690,7 @@ resource "aws_api_gateway_integration" "cloud_clubs_id_tasks_taskid_submit_post_
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.cloud_clubs_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["cloud-clubs-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "cloud_clubs_id_tasks_taskid_submit_options" {
@@ -789,7 +758,7 @@ resource "aws_api_gateway_integration" "cloud_clubs_submissions_get_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.cloud_clubs_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["cloud-clubs-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "cloud_clubs_submissions_options" {
@@ -863,7 +832,7 @@ resource "aws_api_gateway_integration" "cloud_clubs_submissions_id_review_post_l
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.cloud_clubs_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["cloud-clubs-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "cloud_clubs_submissions_id_review_options" {
@@ -941,7 +910,7 @@ resource "aws_api_gateway_integration" "cloud_clubs_tasks_get_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.cloud_clubs_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["cloud-clubs-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "cloud_clubs_tasks_post_lambda" {
@@ -951,7 +920,7 @@ resource "aws_api_gateway_integration" "cloud_clubs_tasks_post_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.cloud_clubs_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["cloud-clubs-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "cloud_clubs_tasks_options" {
@@ -1026,7 +995,7 @@ resource "aws_api_gateway_integration" "cloud_clubs_tasks_id_put_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.cloud_clubs_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["cloud-clubs-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "cloud_clubs_tasks_id_delete_lambda" {
@@ -1036,7 +1005,7 @@ resource "aws_api_gateway_integration" "cloud_clubs_tasks_id_delete_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.cloud_clubs_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["cloud-clubs-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "cloud_clubs_tasks_id_options" {

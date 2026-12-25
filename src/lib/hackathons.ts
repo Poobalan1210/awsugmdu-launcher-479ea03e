@@ -12,7 +12,7 @@ import {
   MemberProfile,
   SubmissionField,
   TeamMember,
-} from '@/data/mockData';
+} from '@/lib/types';
 
 // ---------------------------------------------------------------------------
 // Request / response payloads

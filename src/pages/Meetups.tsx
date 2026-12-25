@@ -18,7 +18,7 @@ import { normalizeUrl } from '@/lib/utils';
 import { PostEventUploads } from '@/components/meetups/PostEventUploads';
 import { EventPhotoGallery } from '@/components/meetups/EventPhotoGallery';
 import { MeetupFeedbackForm } from '@/components/meetups/MeetupFeedbackForm';
-import { Meetup } from '@/data/mockData';
+import { Meetup } from '@/lib/types';
 import { format, parseISO } from 'date-fns';
 import { getMeetups, registerForMeetup, getMeetupParticipants, getMeetup, getActiveSpeakers, isEventOpen } from '@/lib/meetups';
 import { authHref } from '@/lib/redirect';

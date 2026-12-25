@@ -6,7 +6,7 @@ import { Camera, Upload, X, Loader2, Image as ImageIcon } from 'lucide-react';
 import { toast } from 'sonner';
 import { uploadFileToS3 } from '@/lib/s3Upload';
 import { addMeetupPhotos } from '@/lib/meetups';
-import { Meetup } from '@/data/mockData';
+import { Meetup } from '@/lib/types';
 import { useAuth } from '@/contexts/AuthContext';
 import { useQueryClient } from '@tanstack/react-query';
 

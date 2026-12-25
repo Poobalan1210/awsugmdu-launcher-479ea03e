@@ -50,6 +50,10 @@ export interface Circle {
   messages: GroupMessage[];
   /** Set by listCircles, which may leave `messages` empty. */
   messageCount?: number;
+  /** Signed out: only members can read the messages, so there are none here. */
+  messagesHidden?: boolean;
+  /** Pass to getCircle as `before` for the messages before these. */
+  olderThan?: string | null;
   agentConfig?: AgentConfig | null;
   createdAt: string;
   updatedAt: string;
@@ -112,9 +116,11 @@ export async function listCircles(level?: string): Promise<Circle[]> {
   }));
 }
 
-// Get a single circle
-export async function getCircle(id: string): Promise<Circle> {
-  const response = await fetch(`${API_BASE_URL}/circles/${id}`);
+// Get a circle with its latest messages, or the ones before `before`. Pinned
+// messages all come with the first page.
+export async function getCircle(id: string, { limit = 100, before }: { limit?: number; before?: string | null } = {}): Promise<Circle> {
+  const query = new URLSearchParams({ limit: String(limit), ...(before ? { before } : {}) });
+  const response = await fetch(`${API_BASE_URL}/circles/${id}?${query}`, { headers: await authHeaders() });
   if (!response.ok) throw new Error('Failed to fetch circle');
   const data = await response.json();
   return data.group;

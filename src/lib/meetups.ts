@@ -1,6 +1,6 @@
 import { endOfDay, isPast, parseISO } from 'date-fns';
 import { callApi } from './api';
-import { Meetup, MeetupType } from '@/data/mockData';
+import { Meetup, MeetupType } from '@/lib/types';
 import type { SocialPlan } from './socialPlan';
 
 export type { MeetupType };
@@ -253,21 +253,6 @@ export async function markMeetupAttendance(
     body: JSON.stringify(data),
   });
   return response;
-}
-
-
-export interface MarkAttendanceData {
-  attendedUserIds: string[];
-  awardPoints?: boolean;
-  attendeePoints?: number;
-}
-
-export async function markAttendance(meetupId: string, data: MarkAttendanceData): Promise<Meetup> {
-  const response = await callApi<MeetupResponse>(`/meetups/${meetupId}/attendance`, {
-    method: 'POST',
-    body: JSON.stringify(data),
-  });
-  return response.meetup;
 }
 
 

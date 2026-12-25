@@ -1,8 +1,8 @@
 # DynamoDB Table for Store Items
 resource "aws_dynamodb_table" "store_items" {
-  name           = "${var.project_name}-store-items"
-  billing_mode   = "PAY_PER_REQUEST"
-  hash_key       = "id"
+  name         = "${var.project_name}-store-items"
+  billing_mode = "PAY_PER_REQUEST"
+  hash_key     = "id"
 
   attribute {
     name = "id"
@@ -15,8 +15,8 @@ resource "aws_dynamodb_table" "store_items" {
   }
 
   global_secondary_index {
-    name     = "category-index"
-    hash_key = "category"
+    name            = "category-index"
+    hash_key        = "category"
     projection_type = "ALL"
   }
 
@@ -37,9 +37,9 @@ resource "aws_dynamodb_table" "store_items" {
 
 # DynamoDB Table for Orders
 resource "aws_dynamodb_table" "orders" {
-  name           = "${var.project_name}-orders"
-  billing_mode   = "PAY_PER_REQUEST"
-  hash_key       = "id"
+  name         = "${var.project_name}-orders"
+  billing_mode = "PAY_PER_REQUEST"
+  hash_key     = "id"
 
   attribute {
     name = "id"
@@ -57,14 +57,14 @@ resource "aws_dynamodb_table" "orders" {
   }
 
   global_secondary_index {
-    name     = "userId-index"
-    hash_key = "userId"
+    name            = "userId-index"
+    hash_key        = "userId"
     projection_type = "ALL"
   }
 
   global_secondary_index {
-    name     = "status-index"
-    hash_key = "status"
+    name            = "status-index"
+    hash_key        = "status"
     projection_type = "ALL"
   }
 
@@ -95,66 +95,24 @@ data "archive_file" "store_crud" {
 resource "aws_lambda_function" "store_crud" {
   filename         = data.archive_file.store_crud.output_path
   function_name    = "${var.project_name}-store-crud"
-  role            = aws_iam_role.lambda_execution.arn
-  handler         = "index.handler"
+  role             = aws_iam_role.lambda["store-crud"].arn
+  handler          = "index.handler"
   source_code_hash = data.archive_file.store_crud.output_base64sha256
-  runtime         = "nodejs20.x"
-  timeout         = 30
+  runtime          = local.node_runtime
+  publish          = true
+  timeout          = 30
 
   environment {
-    variables = {
-      STORE_ITEMS_TABLE_NAME = aws_dynamodb_table.store_items.name
-      ORDERS_TABLE_NAME      = aws_dynamodb_table.orders.name
-      USERS_TABLE_NAME       = aws_dynamodb_table.users.name
-      SES_FROM_EMAIL         = "info@awsugmdu.in"
-      # Store routes verify the sign-in token: members redeem with and see only
-      # their own account, and only admins manage items and orders.
-      ADMIN_EMAILS         = var.admin_emails
-      COGNITO_USER_POOL_ID = aws_cognito_user_pool.user_pool.id
-      COGNITO_CLIENT_ID    = aws_cognito_user_pool_client.web_client.id
-    }
+    variables = merge(local.lambda_env["store-crud"], {
+      SES_FROM_EMAIL = var.email_from
+    })
   }
 
   tags = {
     Name = "${var.project_name}-store-crud"
   }
-}
 
-# Update IAM Policy for Lambda to access Store DynamoDB tables and SES
-resource "aws_iam_role_policy" "lambda_store_dynamodb" {
-  name = "${var.project_name}-lambda-store-dynamodb-policy"
-  role = aws_iam_role.lambda_execution.id
-
-  policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [
-      {
-        Effect = "Allow"
-        Action = [
-          "dynamodb:PutItem",
-          "dynamodb:GetItem",
-          "dynamodb:UpdateItem",
-          "dynamodb:DeleteItem",
-          "dynamodb:Query",
-          "dynamodb:Scan"
-        ]
-        Resource = [
-          aws_dynamodb_table.store_items.arn,
-          "${aws_dynamodb_table.store_items.arn}/index/*",
-          aws_dynamodb_table.orders.arn,
-          "${aws_dynamodb_table.orders.arn}/index/*"
-        ]
-      },
-      {
-        Effect = "Allow"
-        Action = [
-          "ses:SendEmail",
-          "ses:SendRawEmail"
-        ]
-        Resource = "*"
-      }
-    ]
-  })
+  depends_on = [aws_iam_role_policy.lambda]
 }
 
 # API Gateway Resources for Store
@@ -360,7 +318,7 @@ resource "aws_api_gateway_integration" "store_items_get_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.store_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["store-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "store_items_post_lambda" {
@@ -370,7 +328,7 @@ resource "aws_api_gateway_integration" "store_items_post_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.store_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["store-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "store_items_options_lambda" {
@@ -379,7 +337,7 @@ resource "aws_api_gateway_integration" "store_items_options_lambda" {
   http_method = aws_api_gateway_method.store_items_options.http_method
 
   type = "MOCK"
-  
+
   request_templates = {
     "application/json" = "{\"statusCode\": 200}"
   }
@@ -394,7 +352,7 @@ resource "aws_api_gateway_method_response" "store_items_options_200" {
   response_parameters = {
     "method.response.header.Access-Control-Allow-Headers" = true
     "method.response.header.Access-Control-Allow-Methods" = true
-    "method.response.header.Access-Control-Allow-Origin" = true
+    "method.response.header.Access-Control-Allow-Origin"  = true
   }
 }
 
@@ -407,7 +365,7 @@ resource "aws_api_gateway_integration_response" "store_items_options" {
   response_parameters = {
     "method.response.header.Access-Control-Allow-Headers" = "'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token'"
     "method.response.header.Access-Control-Allow-Methods" = "'GET,POST,PUT,DELETE,OPTIONS'"
-    "method.response.header.Access-Control-Allow-Origin" = "'*'"
+    "method.response.header.Access-Control-Allow-Origin"  = "'*'"
   }
 }
 
@@ -418,7 +376,7 @@ resource "aws_api_gateway_integration" "store_items_id_get_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.store_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["store-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "store_items_id_put_lambda" {
@@ -428,7 +386,7 @@ resource "aws_api_gateway_integration" "store_items_id_put_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.store_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["store-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "store_items_id_delete_lambda" {
@@ -438,7 +396,7 @@ resource "aws_api_gateway_integration" "store_items_id_delete_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.store_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["store-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "store_items_id_options_lambda" {
@@ -447,7 +405,7 @@ resource "aws_api_gateway_integration" "store_items_id_options_lambda" {
   http_method = aws_api_gateway_method.store_items_id_options.http_method
 
   type = "MOCK"
-  
+
   request_templates = {
     "application/json" = "{\"statusCode\": 200}"
   }
@@ -462,7 +420,7 @@ resource "aws_api_gateway_method_response" "store_items_id_options_200" {
   response_parameters = {
     "method.response.header.Access-Control-Allow-Headers" = true
     "method.response.header.Access-Control-Allow-Methods" = true
-    "method.response.header.Access-Control-Allow-Origin" = true
+    "method.response.header.Access-Control-Allow-Origin"  = true
   }
 }
 
@@ -475,7 +433,7 @@ resource "aws_api_gateway_integration_response" "store_items_id_options" {
   response_parameters = {
     "method.response.header.Access-Control-Allow-Headers" = "'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token'"
     "method.response.header.Access-Control-Allow-Methods" = "'GET,POST,PUT,DELETE,OPTIONS'"
-    "method.response.header.Access-Control-Allow-Origin" = "'*'"
+    "method.response.header.Access-Control-Allow-Origin"  = "'*'"
   }
 }
 
@@ -486,7 +444,7 @@ resource "aws_api_gateway_integration" "store_items_id_redeem_post_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.store_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["store-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "store_items_id_redeem_options_lambda" {
@@ -495,7 +453,7 @@ resource "aws_api_gateway_integration" "store_items_id_redeem_options_lambda" {
   http_method = aws_api_gateway_method.store_items_id_redeem_options.http_method
 
   type = "MOCK"
-  
+
   request_templates = {
     "application/json" = "{\"statusCode\": 200}"
   }
@@ -510,7 +468,7 @@ resource "aws_api_gateway_method_response" "store_items_id_redeem_options_200" {
   response_parameters = {
     "method.response.header.Access-Control-Allow-Headers" = true
     "method.response.header.Access-Control-Allow-Methods" = true
-    "method.response.header.Access-Control-Allow-Origin" = true
+    "method.response.header.Access-Control-Allow-Origin"  = true
   }
 }
 
@@ -523,7 +481,7 @@ resource "aws_api_gateway_integration_response" "store_items_id_redeem_options" 
   response_parameters = {
     "method.response.header.Access-Control-Allow-Headers" = "'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token'"
     "method.response.header.Access-Control-Allow-Methods" = "'GET,POST,PUT,DELETE,OPTIONS'"
-    "method.response.header.Access-Control-Allow-Origin" = "'*'"
+    "method.response.header.Access-Control-Allow-Origin"  = "'*'"
   }
 }
 
@@ -535,7 +493,7 @@ resource "aws_api_gateway_integration" "store_orders_get_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.store_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["store-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "store_orders_post_lambda" {
@@ -545,7 +503,7 @@ resource "aws_api_gateway_integration" "store_orders_post_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.store_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["store-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "store_orders_options_lambda" {
@@ -554,7 +512,7 @@ resource "aws_api_gateway_integration" "store_orders_options_lambda" {
   http_method = aws_api_gateway_method.store_orders_options.http_method
 
   type = "MOCK"
-  
+
   request_templates = {
     "application/json" = "{\"statusCode\": 200}"
   }
@@ -569,7 +527,7 @@ resource "aws_api_gateway_method_response" "store_orders_options_200" {
   response_parameters = {
     "method.response.header.Access-Control-Allow-Headers" = true
     "method.response.header.Access-Control-Allow-Methods" = true
-    "method.response.header.Access-Control-Allow-Origin" = true
+    "method.response.header.Access-Control-Allow-Origin"  = true
   }
 }
 
@@ -582,7 +540,7 @@ resource "aws_api_gateway_integration_response" "store_orders_options" {
   response_parameters = {
     "method.response.header.Access-Control-Allow-Headers" = "'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token'"
     "method.response.header.Access-Control-Allow-Methods" = "'GET,POST,PUT,DELETE,OPTIONS'"
-    "method.response.header.Access-Control-Allow-Origin" = "'*'"
+    "method.response.header.Access-Control-Allow-Origin"  = "'*'"
   }
 }
 
@@ -593,7 +551,7 @@ resource "aws_api_gateway_integration" "store_orders_id_get_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.store_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["store-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "store_orders_id_options_lambda" {
@@ -602,7 +560,7 @@ resource "aws_api_gateway_integration" "store_orders_id_options_lambda" {
   http_method = aws_api_gateway_method.store_orders_id_options.http_method
 
   type = "MOCK"
-  
+
   request_templates = {
     "application/json" = "{\"statusCode\": 200}"
   }
@@ -617,7 +575,7 @@ resource "aws_api_gateway_method_response" "store_orders_id_options_200" {
   response_parameters = {
     "method.response.header.Access-Control-Allow-Headers" = true
     "method.response.header.Access-Control-Allow-Methods" = true
-    "method.response.header.Access-Control-Allow-Origin" = true
+    "method.response.header.Access-Control-Allow-Origin"  = true
   }
 }
 
@@ -630,7 +588,7 @@ resource "aws_api_gateway_integration_response" "store_orders_id_options" {
   response_parameters = {
     "method.response.header.Access-Control-Allow-Headers" = "'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token'"
     "method.response.header.Access-Control-Allow-Methods" = "'GET,POST,PUT,DELETE,OPTIONS'"
-    "method.response.header.Access-Control-Allow-Origin" = "'*'"
+    "method.response.header.Access-Control-Allow-Origin"  = "'*'"
   }
 }
 
@@ -641,7 +599,7 @@ resource "aws_api_gateway_integration" "store_orders_id_status_patch_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.store_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["store-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "store_orders_id_status_options_lambda" {
@@ -650,7 +608,7 @@ resource "aws_api_gateway_integration" "store_orders_id_status_options_lambda" {
   http_method = aws_api_gateway_method.store_orders_id_status_options.http_method
 
   type = "MOCK"
-  
+
   request_templates = {
     "application/json" = "{\"statusCode\": 200}"
   }
@@ -665,7 +623,7 @@ resource "aws_api_gateway_method_response" "store_orders_id_status_options_200" 
   response_parameters = {
     "method.response.header.Access-Control-Allow-Headers" = true
     "method.response.header.Access-Control-Allow-Methods" = true
-    "method.response.header.Access-Control-Allow-Origin" = true
+    "method.response.header.Access-Control-Allow-Origin"  = true
   }
 }
 
@@ -678,7 +636,7 @@ resource "aws_api_gateway_integration_response" "store_orders_id_status_options"
   response_parameters = {
     "method.response.header.Access-Control-Allow-Headers" = "'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token'"
     "method.response.header.Access-Control-Allow-Methods" = "'GET,POST,PUT,DELETE,PATCH,OPTIONS'"
-    "method.response.header.Access-Control-Allow-Origin" = "'*'"
+    "method.response.header.Access-Control-Allow-Origin"  = "'*'"
   }
 }
 
@@ -689,7 +647,7 @@ resource "aws_api_gateway_integration" "store_orders_id_assign_code_patch_lambda
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.store_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["store-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "store_orders_id_assign_code_options_lambda" {
@@ -698,7 +656,7 @@ resource "aws_api_gateway_integration" "store_orders_id_assign_code_options_lamb
   http_method = aws_api_gateway_method.store_orders_id_assign_code_options.http_method
 
   type = "MOCK"
-  
+
   request_templates = {
     "application/json" = "{\"statusCode\": 200}"
   }
@@ -713,7 +671,7 @@ resource "aws_api_gateway_method_response" "store_orders_id_assign_code_options_
   response_parameters = {
     "method.response.header.Access-Control-Allow-Headers" = true
     "method.response.header.Access-Control-Allow-Methods" = true
-    "method.response.header.Access-Control-Allow-Origin" = true
+    "method.response.header.Access-Control-Allow-Origin"  = true
   }
 }
 
@@ -726,7 +684,7 @@ resource "aws_api_gateway_integration_response" "store_orders_id_assign_code_opt
   response_parameters = {
     "method.response.header.Access-Control-Allow-Headers" = "'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token'"
     "method.response.header.Access-Control-Allow-Methods" = "'GET,POST,PUT,DELETE,PATCH,OPTIONS'"
-    "method.response.header.Access-Control-Allow-Origin" = "'*'"
+    "method.response.header.Access-Control-Allow-Origin"  = "'*'"
   }
 }
 

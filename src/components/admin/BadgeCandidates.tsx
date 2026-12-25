@@ -7,7 +7,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { Pager } from '@/components/common/Pager';
 import { badgeRule, type BadgeMeasure } from '@/lib/badgeRules';
-import type { Badge as BadgeType, Meetup, Sprint, User } from '@/data/mockData';
+import type { Badge as BadgeType, Meetup, Sprint, User } from '@/lib/types';
 
 const PAGE_SIZE = 10;
 
@@ -122,7 +122,7 @@ function CandidateGroup({ badge, members, measure, onAward }: {
       <CollapsibleTrigger className="group flex w-full items-center gap-3 p-3 text-left hover:bg-muted/50">
         <span className="min-w-0 flex-1">
           <span className="block font-medium">{badge.name}</span>
-          <span className="block text-xs text-muted-foreground">{badge.criteria.description}</span>
+          <span className="block text-xs text-muted-foreground">{badge.criteria?.description}</span>
         </span>
         <Badge variant="secondary">{members.length}</Badge>
         <ChevronDown className="h-4 w-4 shrink-0 transition-transform group-data-[state=open]:rotate-180" aria-hidden="true" />

@@ -5,6 +5,9 @@ const { SESClient, SendEmailCommand } = require('@aws-sdk/client-ses');
 // Mirrored from lambda/shared/checkout.js by deploy.sh — edit the master copy.
 // Prize claims in the campaign Lambda use the same checks.
 const { validateCheckout } = require('./shared/checkout');
+const { withAccess } = require('./shared/access');
+const { callerId, callerIsAdmin } = require('./shared/verify-auth');
+const { pointsItems, redeemableOf } = require('./shared/points');
 
 const client = new DynamoDBClient({});
 const docClient = DynamoDBDocumentClient.from(client);
@@ -43,107 +46,13 @@ function escapeHtml(s) {
 }
 
 // ── Sign-in ───────────────────────────────────────────────────────
-// Every route except the public catalogue verifies the Cognito ID token's
-// signature, the same check the campaign Lambda's admin routes make. Before
-// this, redeem trusted a userId in the request body, so anyone who knew a
-// member's id (they are public on the leaderboards) could spend that member's
-// points, and anyone could list every order with its address and phone.
-const ADMIN_EMAILS = (process.env.ADMIN_EMAILS || '')
-  .split(',')
-  .map((s) => s.trim().toLowerCase())
-  .filter(Boolean);
-const COGNITO_USER_POOL_ID = process.env.COGNITO_USER_POOL_ID || '';
-const COGNITO_CLIENT_ID = process.env.COGNITO_CLIENT_ID || '';
-const COGNITO_ISSUER = COGNITO_USER_POOL_ID
-  ? `https://cognito-idp.${COGNITO_USER_POOL_ID.split('_')[0]}.amazonaws.com/${COGNITO_USER_POOL_ID}`
-  : '';
-const JWKS_REFETCH_MS = 60 * 1000;
-let jwksCache = null; // { keys, fetchedAt }
+// withAccess checks the Cognito ID token's signature before a request gets here,
+// and who may call each route is in shared/access.js.
 
-async function cognitoSigningKey(kid) {
-  const find = () => (jwksCache ? jwksCache.keys.find((k) => k.kid === kid) : null) || null;
-  let key = find();
-  // An unknown key id usually means Cognito rotated its keys. Refetch, but at
-  // most once a minute, so junk tokens cannot make us hammer the endpoint.
-  if (!key && (!jwksCache || Date.now() - jwksCache.fetchedAt > JWKS_REFETCH_MS)) {
-    const r = await fetch(`${COGNITO_ISSUER}/.well-known/jwks.json`);
-    if (!r.ok) return null;
-    const body = await r.json();
-    jwksCache = { keys: Array.isArray(body?.keys) ? body.keys : [], fetchedAt: Date.now() };
-    key = find();
-  }
-  return key;
-}
-
-/** Claims of a genuine, unexpired ID token from this site's user pool, or null. */
-async function verifyIdToken(authHeader) {
-  if (!COGNITO_ISSUER || !COGNITO_CLIENT_ID) return null;
-  const parts = String(authHeader || '').replace(/^Bearer\s+/i, '').trim().split('.');
-  if (parts.length !== 3) return null;
-  try {
-    const decode = (s) => JSON.parse(Buffer.from(s, 'base64url').toString('utf8'));
-    const header = decode(parts[0]);
-    const claims = decode(parts[1]);
-    if (header.alg !== 'RS256' || typeof header.kid !== 'string') return null;
-    const jwk = await cognitoSigningKey(header.kid);
-    if (!jwk) return null;
-    const signed = crypto.verify(
-      'RSA-SHA256',
-      Buffer.from(`${parts[0]}.${parts[1]}`),
-      crypto.createPublicKey({ key: jwk, format: 'jwk' }),
-      Buffer.from(parts[2], 'base64url'),
-    );
-    if (!signed) return null;
-    const now = Math.floor(Date.now() / 1000);
-    if (claims.iss !== COGNITO_ISSUER || claims.aud !== COGNITO_CLIENT_ID) return null;
-    if (claims.token_use !== 'id' || typeof claims.sub !== 'string') return null;
-    if (typeof claims.exp !== 'number' || now > claims.exp + 60) return null; // 60s clock skew
-    return claims;
-  } catch {
-    return null;
-  }
-}
-
-// Who the site treats as an admin (see AuthContext): the profile's `role`, or
-// an admin or organiser role from the Members tab, kept in the `roles` list.
-const ADMIN_ROLE_NAMES = ['admin', 'organiser'];
-
-function hasAdminRole(user) {
-  if (!user) return false;
-  if (ADMIN_ROLE_NAMES.includes(String(user.role || '').toLowerCase())) return true;
-  const roles = Array.isArray(user.roles) ? user.roles : [];
-  return roles.some((r) =>
-    ADMIN_ROLE_NAMES.includes(String((typeof r === 'string' ? r : r?.role) || '').toLowerCase()));
-}
-
-/**
- * The signed-in caller, or null without a valid token. Whether they are an
- * admin is looked up only when a route asks.
- */
-async function getCaller(event) {
-  const claims = await verifyIdToken(event.headers?.Authorization || event.headers?.authorization);
-  if (!claims) return null;
-  let admin;
-  return {
-    userId: claims.sub,
-    async isAdmin() {
-      if (admin === undefined) {
-        const email = String(claims.email || '').toLowerCase();
-        const emailVerified = claims.email_verified === true || claims.email_verified === 'true';
-        if (email && emailVerified && ADMIN_EMAILS.includes(email)) {
-          admin = true;
-        } else {
-          try {
-            const r = await docClient.send(new GetCommand({ TableName: USERS_TABLE, Key: { userId: claims.sub } }));
-            admin = hasAdminRole(r.Item);
-          } catch {
-            admin = false;
-          }
-        }
-      }
-      return admin;
-    },
-  };
+/** The signed-in caller, or null without a valid token. */
+function getCaller(event) {
+  const userId = callerId(event);
+  return userId ? { userId, isAdmin: () => callerIsAdmin(event) } : null;
 }
 
 /**
@@ -151,11 +60,9 @@ async function getCaller(event) {
  * token was sent but fails verification, or the caller's admin status.
  */
 async function catalogueViewer(event) {
-  const header = event.headers?.Authorization || event.headers?.authorization;
-  if (!header) return 'anonymous';
-  const caller = await getCaller(event);
-  if (!caller) return 'invalid';
-  return (await caller.isAdmin()) ? 'admin' : 'member';
+  if (event.invalidToken) return 'invalid';
+  if (!callerId(event)) return 'anonymous';
+  return (await callerIsAdmin(event)) ? 'admin' : 'member';
 }
 
 // Email sending function
@@ -263,7 +170,7 @@ AWS User Group MDU Team
   return { subject, htmlBody, textBody };
 }
 
-exports.handler = async (event) => {
+const handleRequest = async (event) => {
   const { httpMethod, path, pathParameters, body, queryStringParameters } = event;
   // Method and path only: the full event carries the sign-in token, and
   // checkout bodies carry addresses and phone numbers.
@@ -286,7 +193,7 @@ exports.handler = async (event) => {
     }
 
     // Everything else needs a verified sign-in.
-    const caller = await getCaller(event);
+    const caller = getCaller(event);
     if (!caller) return respond(401, { message: 'Sign in again to continue.' });
 
     if (/\/store\/items\/[^/]+\/redeem$/.test(path) && httpMethod === 'POST') {
@@ -723,8 +630,6 @@ async function assignCodeToOrder(id, data) {
     };
   }
 
-  const existingOrder = orderResult.Item;
-
   const params = {
     TableName: ORDERS_TABLE,
     Key: { id },
@@ -744,30 +649,27 @@ async function assignCodeToOrder(id, data) {
 
   const result = await docClient.send(new UpdateCommand(params));
 
-  // Remove the code from the item's available codes
+  // Take the code off the item's list, if it is still there
   const order = result.Attributes;
-  const itemParams = {
-    TableName: STORE_ITEMS_TABLE,
-    Key: { id: order.itemId }
-  };
-  const itemResult = await docClient.send(new GetCommand(itemParams));
-  
-  if (itemResult.Item && itemResult.Item.availableCodes) {
-    const updatedCodes = itemResult.Item.availableCodes.filter(c => c !== data.code);
-    const updateItemParams = {
-      TableName: STORE_ITEMS_TABLE,
-      Key: { id: order.itemId },
-      UpdateExpression: 'SET #availableCodes = :codes, #inStock = :inStock',
-      ExpressionAttributeNames: {
-        '#availableCodes': 'availableCodes',
-        '#inStock': 'inStock'
-      },
-      ExpressionAttributeValues: {
-        ':codes': updatedCodes,
-        ':inStock': updatedCodes.length > 0
-      }
-    };
-    await docClient.send(new UpdateCommand(updateItemParams));
+  let item = null;
+  for (let attempt = 1; ; attempt += 1) {
+    item = (await docClient.send(new GetCommand({ TableName: STORE_ITEMS_TABLE, Key: { id: order.itemId }, ConsistentRead: true }))).Item || null;
+    const codes = item?.availableCodes;
+    if (!Array.isArray(codes) || !codes.includes(data.code)) break;
+    const left = codes.filter(c => c !== data.code);
+    try {
+      await docClient.send(new UpdateCommand({
+        TableName: STORE_ITEMS_TABLE,
+        Key: { id: order.itemId },
+        UpdateExpression: 'SET #codes = :left, #inStock = :inStock',
+        ConditionExpression: '#codes = :was', // a redeem may take a code meanwhile
+        ExpressionAttributeNames: { '#codes': 'availableCodes', '#inStock': 'inStock' },
+        ExpressionAttributeValues: { ':left': left, ':inStock': left.length > 0, ':was': codes }
+      }));
+      break;
+    } catch (err) {
+      if (err.name !== 'ConditionalCheckFailedException' || attempt >= 8) throw err;
+    }
   }
 
   // Get user email and send notification
@@ -779,7 +681,7 @@ async function assignCodeToOrder(id, data) {
   
   if (userResult.Item && userResult.Item.email) {
     const user = userResult.Item;
-    const emailItem = itemResult.Item || { name: order.itemName };
+    const emailItem = item || { name: order.itemName };
     const { subject, htmlBody, textBody } = buildCodeEmail(emailItem, {
       code: data.code,
       points: order.points,
@@ -819,9 +721,7 @@ async function redeemItem(itemId, data, userId) {
   if (!user) return respond(404, { message: 'User not found' });
 
   const price = Number(item.points) || 0;
-  // Profiles from before redeemable points existed have none: their balance is their total.
-  const hasBalance = typeof user.redeemablePoints === 'number';
-  const balance = hasBalance ? user.redeemablePoints : (Number(user.points) || 0);
+  const balance = redeemableOf(user);
   if (balance < price) return respond(400, { message: 'Insufficient points' });
 
   const now = new Date().toISOString();
@@ -844,30 +744,17 @@ async function redeemItem(itemId, data, userId) {
 
   // 1. The points, only while the balance still covers them. Overall points
   //    stay the same: spending never lowers what a member has earned.
-  const transactItems = [{
-    Update: {
-      TableName: USERS_TABLE,
-      Key: { userId },
-      UpdateExpression: hasBalance
-        ? 'SET #rp = #rp - :price, #ac = list_append(if_not_exists(#ac, :empty), :act), #ua = :now'
-        : 'SET #rp = :after, #ac = list_append(if_not_exists(#ac, :empty), :act), #ua = :now',
-      ConditionExpression: hasBalance ? '#rp >= :price' : 'attribute_not_exists(#rp)',
-      ExpressionAttributeNames: { '#rp': 'redeemablePoints', '#ac': 'activities', '#ua': 'updatedAt' },
-      ExpressionAttributeValues: {
-        ...(hasBalance ? { ':price': price } : { ':after': balance - price }),
-        ':empty': [],
-        ':act': [{
-          type: 'store_redeemed',
-          itemId,
-          itemName: order.itemName,
-          points: price,
-          orderId: order.id,
-          timestamp: now
-        }],
-        ':now': now
-      }
-    }
-  }];
+  const { items: [spend, ledgerRow] } = pointsItems({
+    user,
+    points: 0,
+    spendable: -price,
+    entryKey: `order#${order.id}`,
+    type: 'spend',
+    reason: `Redeemed ${order.itemName}`,
+    now,
+    activity: { type: 'store_redeemed', itemId, itemName: order.itemName, points: price, orderId: order.id, timestamp: now }
+  });
+  const transactItems = [spend];
 
   // 2. Stock: one fewer, only if nobody took one since it was read.
   if (itemType === 'physical' && typeof item.quantity === 'number' && item.quantity > 0) {
@@ -918,6 +805,9 @@ async function redeemItem(itemId, data, userId) {
     }
   });
 
+  // 5. The record of what was spent.
+  transactItems.push(ledgerRow);
+
   try {
     await docClient.send(new TransactWriteCommand({ TransactItems: transactItems }));
   } catch (err) {
@@ -950,3 +840,5 @@ async function redeemItem(itemId, data, userId) {
     remainingPoints: balance - price
   });
 }
+
+exports.handler = withAccess('store', handleRequest);

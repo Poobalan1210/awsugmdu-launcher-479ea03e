@@ -69,48 +69,6 @@ resource "aws_dynamodb_table" "builder_feed" {
 }
 
 # ------------------------------------------
-# IAM
-# ------------------------------------------
-# The Lambdas share one role. builder-center-crud also reads sprints and
-# spotlight and updates users, which lambda_dynamodb already allows.
-# users-crud deletes a member's items when their account is deleted.
-resource "aws_iam_role_policy" "lambda_builder_content" {
-  name = "${var.project_name}-lambda-builder-content-policy"
-  role = aws_iam_role.lambda_execution.id
-
-  policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [
-      {
-        Effect = "Allow"
-        Action = [
-          "dynamodb:PutItem",
-          "dynamodb:GetItem",
-          "dynamodb:BatchGetItem",
-          "dynamodb:BatchWriteItem",
-          "dynamodb:UpdateItem",
-          "dynamodb:DeleteItem",
-          "dynamodb:Query",
-          "dynamodb:Scan",
-          "dynamodb:ConditionCheckItem",
-        ]
-        Resource = [
-          aws_dynamodb_table.builder_content.arn,
-          aws_dynamodb_table.builder_feed.arn,
-        ]
-      },
-      {
-        # The admin's "Run sync now" starts the sync, and a sync that runs out
-        # of time hands over to a fresh run of itself.
-        Effect   = "Allow"
-        Action   = ["lambda:InvokeFunction"]
-        Resource = [aws_lambda_function.builder_center_sync.arn]
-      },
-    ]
-  })
-}
-
-# ------------------------------------------
 # LAMBDA
 # ------------------------------------------
 data "archive_file" "builder_center_crud" {
@@ -123,10 +81,11 @@ data "archive_file" "builder_center_crud" {
 resource "aws_lambda_function" "builder_center_crud" {
   filename         = data.archive_file.builder_center_crud.output_path
   function_name    = "${var.project_name}-builder-center-crud"
-  role             = aws_iam_role.lambda_execution.arn
+  role             = aws_iam_role.lambda["builder-center-crud"].arn
   handler          = "index.handler"
   source_code_hash = data.archive_file.builder_center_crud.output_base64sha256
-  runtime          = "nodejs20.x"
+  runtime          = local.node_runtime
+  publish          = true
 
   # An import of a few thousand rows writes in parallel batches and finishes
   # well inside API Gateway's 29 seconds; member requests take well under one.
@@ -140,6 +99,8 @@ resource "aws_lambda_function" "builder_center_crud" {
   tags = {
     Name = "${var.project_name}-builder-center-crud"
   }
+
+  depends_on = [aws_iam_role_policy.lambda]
 }
 
 resource "aws_cloudwatch_log_group" "builder_center_crud_logs" {
@@ -148,19 +109,10 @@ resource "aws_cloudwatch_log_group" "builder_center_crud_logs" {
 }
 
 locals {
-  builder_center_env = {
-    BUILDER_CONTENT_TABLE_NAME = aws_dynamodb_table.builder_content.name
-    BUILDER_FEED_TABLE_NAME    = aws_dynamodb_table.builder_feed.name
-    USERS_TABLE_NAME           = aws_dynamodb_table.users.name
-    SPRINTS_TABLE_NAME         = aws_dynamodb_table.sprints.name
-    SPOTLIGHT_TABLE_NAME       = aws_dynamodb_table.spotlight.name
-    ADMIN_EMAILS               = var.admin_emails
-    # Every route verifies the sign-in token's signature, not just reads it.
-    COGNITO_USER_POOL_ID = aws_cognito_user_pool.user_pool.id
-    COGNITO_CLIENT_ID    = aws_cognito_user_pool_client.web_client.id
+  builder_center_env = merge(local.lambda_env["builder-center-crud"], {
     # The admin's "Run sync now" starts this function.
-    SYNC_FUNCTION_NAME = "${var.project_name}-builder-center-sync"
-  }
+    SYNC_FUNCTION_NAME = "${var.project_name}-builder-center-sync:live"
+  })
 }
 
 # ------------------------------------------
@@ -173,10 +125,11 @@ locals {
 resource "aws_lambda_function" "builder_center_sync" {
   filename         = data.archive_file.builder_center_crud.output_path
   function_name    = "${var.project_name}-builder-center-sync"
-  role             = aws_iam_role.lambda_execution.arn
+  role             = aws_iam_role.lambda["builder-center-crud"].arn
   handler          = "index.handler"
   source_code_hash = data.archive_file.builder_center_crud.output_base64sha256
-  runtime          = "nodejs20.x"
+  runtime          = local.node_runtime
+  publish          = true
   timeout          = 900
   memory_size      = 512
 
@@ -187,6 +140,8 @@ resource "aws_lambda_function" "builder_center_sync" {
   tags = {
     Name = "${var.project_name}-builder-center-sync"
   }
+
+  depends_on = [aws_iam_role_policy.lambda]
 }
 
 resource "aws_cloudwatch_log_group" "builder_center_sync_logs" {
@@ -208,7 +163,7 @@ resource "aws_cloudwatch_event_rule" "builder_center_sync" {
 resource "aws_cloudwatch_event_target" "builder_center_sync" {
   rule      = aws_cloudwatch_event_rule.builder_center_sync.name
   target_id = "builder-center-sync"
-  arn       = aws_lambda_function.builder_center_sync.arn
+  arn       = aws_lambda_alias.live["builder-center-sync"].arn
 
   input = jsonencode({
     task    = "sync"
@@ -227,6 +182,7 @@ resource "aws_lambda_permission" "events_builder_center_sync" {
 # A sync handing over to its next run must not be retried on top of it.
 resource "aws_lambda_function_event_invoke_config" "builder_center_sync" {
   function_name          = aws_lambda_function.builder_center_sync.function_name
+  qualifier              = aws_lambda_alias.live["builder-center-sync"].name
   maximum_retry_attempts = 0
 }
 
@@ -272,7 +228,7 @@ resource "aws_api_gateway_integration" "builder_center_any_lambda" {
   http_method             = aws_api_gateway_method.builder_center_any.http_method
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.builder_center_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["builder-center-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "builder_center_proxy_any_lambda" {
@@ -281,7 +237,7 @@ resource "aws_api_gateway_integration" "builder_center_proxy_any_lambda" {
   http_method             = aws_api_gateway_method.builder_center_proxy_any.http_method
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.builder_center_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["builder-center-crud"].invoke_arn
 }
 
 resource "aws_lambda_permission" "apigw_builder_center" {

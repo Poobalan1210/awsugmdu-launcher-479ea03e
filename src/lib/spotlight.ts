@@ -1,5 +1,5 @@
 import { callApi } from './api';
-import { SpotlightSubmission } from '@/data/mockData';
+import { SpotlightSubmission } from '@/lib/types';
 
 /**
  * Days an approved submission stays listed in the public spotlight.

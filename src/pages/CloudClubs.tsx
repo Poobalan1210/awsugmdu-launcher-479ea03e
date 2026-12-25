@@ -14,12 +14,13 @@ import { motion } from 'framer-motion';
 import { CloudClubTask, CloudClub, getAllCloudClubTasks } from '@/lib/cloudClubs';
 import { toast } from 'sonner';
 import { useAuth } from '@/contexts/AuthContext';
-import { SubmitTaskDialog } from '@/components/cloud-clubs/SubmitTaskDialog';
+import { SubmitTaskDialog } from '@/components/groups/SubmitTaskDialog';
+import { cloudClubApi } from '@/lib/cloudClubs';
 import { ShareButton } from '@/components/common/ShareButton';
 import { generateCollegeRankShare, generateCollegeActivityShare } from '@/lib/sharing';
 import { profilePath } from '@/lib/profileSlug';
 import { useQueryClient } from '@tanstack/react-query';
-import { memberListQuery } from '@/lib/userProfile';
+import { membersQuery } from '@/lib/userProfile';
 import { isEventOpen } from '@/lib/meetups';
 
 const containerVariants = {
@@ -206,13 +207,13 @@ function ClubDetailView({ club, rank }: { club: CloudClub, rank: number }) {
     const fetchMembers = async () => {
       try {
         setLoadingMembers(true);
-        const allUsers = await queryClient.fetchQuery(memberListQuery);
+        const found = await queryClient.fetchQuery(membersQuery([...club.members, club.clubLeadId]));
 
-        const members = allUsers.filter(user => club.members.includes(user.id));
+        const members = found.filter(user => club.members.includes(user.id));
         setMemberDetails(members);
 
         if (club.clubLeadId) {
-          const lead = allUsers.find(user => user.id === club.clubLeadId);
+          const lead = found.find(user => user.id === club.clubLeadId);
           setClubLead(lead || null);
         }
       } catch (error) {
@@ -806,7 +807,9 @@ function ClubDetailView({ club, rank }: { club: CloudClub, rank: number }) {
           open={submitDialogOpen}
           onOpenChange={setSubmitDialogOpen}
           task={selectedTask}
-          clubId={club.id}
+          groupId={club.id}
+          api={cloudClubApi}
+          uploadFolder="cloud-club-files"
           onSuccess={() => {
             toast.success('Task submitted successfully!');
             setSubmitDialogOpen(false);

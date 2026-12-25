@@ -1,5 +1,5 @@
 import { callApi } from './api';
-import type { SpotlightSubmission, Submission } from '@/data/mockData';
+import type { SpotlightSubmission, Submission } from '@/lib/types';
 
 /**
  * Builder Center backfill: AWS Builder Center blogs and projects members

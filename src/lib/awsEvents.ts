@@ -1,5 +1,5 @@
 import { callApi } from './api';
-import { AWSEvent, AWSEventSubmission } from '@/data/mockData';
+import { AWSEvent, AWSEventSubmission } from '@/lib/types';
 
 export async function getAWSEvents(): Promise<AWSEvent[]> {
   try {

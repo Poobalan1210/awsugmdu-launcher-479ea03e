@@ -17,7 +17,7 @@ import { format, parseISO } from 'date-fns';
 import { toast } from 'sonner';
 import { 
   Sprint, Submission, SubmissionField, User as UserType,
-} from '@/data/mockData';
+} from '@/lib/types';
 import { getSprints, createSprint, updateSprint, deleteSprint, addSession, reviewSubmission, CreateSessionData } from '@/lib/sprints';
 import { uploadFileToS3 } from '@/lib/s3Upload';
 import { SessionPerson, SessionPeopleManager } from '@/components/admin/shared/AdminShared';
@@ -29,6 +29,8 @@ import { Pager } from '@/components/common/Pager';
 interface SprintsTabProps {
   /** Organisers. Everyone else sees the sprints without the controls, which the API would refuse. */
   canManage: boolean;
+  /** Organisers and volunteers: review submissions and add sessions. */
+  canReview: boolean;
   /** For picking a session's people. */
   allUsers: UserType[];
   authUser: UserType | null;
@@ -647,7 +649,7 @@ function AddSessionDialog({ sprint, onSuccess, allUsers }: { sprint: Sprint; onS
 // Main SprintsTab Component
 // --------------------------------------------------------------------------
 
-export default function SprintsTab({ canManage, allUsers, authUser, onRefreshStats }: SprintsTabProps) {
+export default function SprintsTab({ canManage, canReview, allUsers, authUser, onRefreshStats }: SprintsTabProps) {
   const [sprints, setSprints] = useState<Sprint[]>([]);
   const [allSubmissions, setAllSubmissions] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
@@ -688,7 +690,7 @@ export default function SprintsTab({ canManage, allUsers, authUser, onRefreshSta
       toast.success(`Submission ${action}d!`);
       fetchSprints(true); // Silent refresh in background
     } catch (e) {
-      toast.error('Failed to review submission');
+      toast.error(e instanceof Error ? e.message : 'Failed to review submission');
     }
   };
 
@@ -718,7 +720,7 @@ export default function SprintsTab({ canManage, allUsers, authUser, onRefreshSta
 
   return (
     <div className="space-y-6">
-      {canManage && queue.length > 0 && (
+      {canReview && queue.length > 0 && (
         <section aria-labelledby="review-queue-title" className="space-y-4">
           <h2 id="review-queue-title" className="flex items-center gap-2 text-xl font-semibold">
             <Clock className="h-5 w-5 text-amber-500" aria-hidden="true" />
@@ -762,7 +764,7 @@ export default function SprintsTab({ canManage, allUsers, authUser, onRefreshSta
                     </div>
                   </div>
                   <div className="flex flex-wrap gap-2">
-                    {canManage && <AddSessionDialog sprint={sprint} allUsers={allUsers} onSuccess={() => fetchSprints(true)} />}
+                    {canReview && <AddSessionDialog sprint={sprint} allUsers={allUsers} onSuccess={() => fetchSprints(true)} />}
                     <ViewParticipantsDialog sprint={sprint} />
                     {canManage && (<>
                     <EditSprintDialog sprint={sprint} onSuccess={() => fetchSprints(true)} />
@@ -788,7 +790,7 @@ export default function SprintsTab({ canManage, allUsers, authUser, onRefreshSta
                               key={sub.id} 
                               submission={sub}
                               submissionFormConfig={sprint.submissionFormConfig}
-                              readOnly={!canManage}
+                              readOnly={!canReview}
                               onAction={(a, p, f) => handleSubmissionAction(sub.id, sub.sprintId, a, p, f)}
                             />
                           ))}

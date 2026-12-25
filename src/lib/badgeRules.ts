@@ -1,4 +1,4 @@
-import type { Badge } from '@/data/mockData';
+import type { Badge } from '@/lib/types';
 
 /** Things this site keeps a record of, so it can tell who has met a badge's rule. */
 export type BadgeMeasure = 'approvedSubmissions' | 'approvedBlogs' | 'sprintsCompleted' | 'sessionsDelivered' | 'points';
@@ -24,6 +24,6 @@ const MEASURE_OF: Partial<Record<Badge['criteria']['type'], BadgeMeasure>> = {
 /** The rule this site can check for a badge, if there is one. */
 export function badgeRule(badge: Badge): BadgeRule | undefined {
   if (/^b\d+$/.test(badge.id)) return BUILT_IN[badge.id];
-  const measure = MEASURE_OF[badge.criteria.type];
-  return measure && badge.criteria.threshold ? { measure, threshold: badge.criteria.threshold } : undefined;
+  const measure = MEASURE_OF[badge.criteria?.type];
+  return measure && badge.criteria?.threshold ? { measure, threshold: badge.criteria?.threshold } : undefined;
 }

@@ -56,27 +56,6 @@ resource "aws_s3_bucket_policy" "badge_images" {
   })
 }
 
-# Allow the upload Lambda to write to the badge-images bucket
-resource "aws_iam_role_policy" "upload_badge_images_s3" {
-  name = "${var.project_name}-upload-badge-images-s3"
-  role = aws_iam_role.lambda_execution.id
-  policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [
-      {
-        Effect   = "Allow"
-        Action   = ["s3:PutObject", "s3:GetObject"]
-        Resource = "${aws_s3_bucket.badge_images.arn}/*"
-      },
-      {
-        Effect   = "Allow"
-        Action   = ["s3:ListBucket"]
-        Resource = aws_s3_bucket.badge_images.arn
-      }
-    ]
-  })
-}
-
 # ─── DynamoDB table for badge definitions ────────────────────────────────────
 resource "aws_dynamodb_table" "badges" {
   name         = "${var.project_name}-badges"
@@ -135,28 +114,24 @@ data "archive_file" "badges_crud" {
 resource "aws_lambda_function" "badges_crud" {
   filename         = data.archive_file.badges_crud.output_path
   function_name    = "${var.project_name}-badges-crud"
-  role             = aws_iam_role.lambda_execution.arn
+  role             = aws_iam_role.lambda["badges-crud"].arn
   handler          = "index.handler"
-  runtime          = "nodejs20.x"
+  runtime          = local.node_runtime
+  publish          = true
   source_code_hash = data.archive_file.badges_crud.output_base64sha256
   timeout          = 30
   memory_size      = 256
 
   environment {
-    variables = {
-      # Read by verify-auth.js to check sign-in tokens and organiser access.
-      COGNITO_USER_POOL_ID = aws_cognito_user_pool.user_pool.id
-      COGNITO_CLIENT_ID    = aws_cognito_user_pool_client.web_client.id
-      USERS_TABLE_NAME     = aws_dynamodb_table.users.name
-      ADMIN_EMAILS         = var.admin_emails
-      ASSERTIONS_TABLE     = aws_dynamodb_table.ob2_assertions.name
-      BADGES_TABLE         = aws_dynamodb_table.badges.name
-      BADGE_IMAGES_BUCKET  = aws_s3_bucket.badge_images.id
-      BASE_URL             = "https://www.awsugmdu.in"
-    }
+    variables = merge(local.lambda_env["badges-crud"], {
+      BADGE_IMAGES_BUCKET = aws_s3_bucket.badge_images.id
+      BASE_URL            = var.app_url
+    })
   }
 
   tags = { Name = "${var.project_name}-badges-crud" }
+
+  depends_on = [aws_iam_role_policy.lambda]
 }
 
 resource "aws_lambda_permission" "api_badges_crud" {
@@ -165,28 +140,6 @@ resource "aws_lambda_permission" "api_badges_crud" {
   function_name = aws_lambda_function.badges_crud.function_name
   principal     = "apigateway.amazonaws.com"
   source_arn    = "${aws_api_gateway_rest_api.api.execution_arn}/*/*"
-}
-
-# ─── IAM: Lambda → DynamoDB assertions table ─────────────────────────────────
-resource "aws_iam_role_policy" "badges_dynamodb" {
-  name = "${var.project_name}-badges-dynamodb"
-  role = aws_iam_role.lambda_execution.id
-  policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [{
-      Effect = "Allow"
-      Action = [
-        "dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem",
-        "dynamodb:DeleteItem", "dynamodb:Query", "dynamodb:Scan",
-      ]
-      Resource = [
-        aws_dynamodb_table.ob2_assertions.arn,
-        "${aws_dynamodb_table.ob2_assertions.arn}/index/*",
-        aws_dynamodb_table.badges.arn,
-        "${aws_dynamodb_table.badges.arn}/index/*",
-      ]
-    }]
-  })
 }
 
 # ─── API Gateway resources ────────────────────────────────────────────────────
@@ -281,7 +234,7 @@ resource "aws_api_gateway_integration" "ob2_issuer_get" {
   http_method             = aws_api_gateway_method.ob2_issuer_get.http_method
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.badges_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["badges-crud"].invoke_arn
 }
 resource "aws_api_gateway_method" "ob2_issuer_options" {
   rest_api_id   = aws_api_gateway_rest_api.api.id
@@ -325,7 +278,7 @@ resource "aws_api_gateway_integration" "ob2_badges_id_get" {
   http_method             = aws_api_gateway_method.ob2_badges_id_get.http_method
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.badges_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["badges-crud"].invoke_arn
 }
 resource "aws_api_gateway_method" "ob2_badges_id_options" {
   rest_api_id   = aws_api_gateway_rest_api.api.id
@@ -369,7 +322,7 @@ resource "aws_api_gateway_integration" "ob2_images_id_get" {
   http_method             = aws_api_gateway_method.ob2_images_id_get.http_method
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.badges_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["badges-crud"].invoke_arn
 }
 resource "aws_api_gateway_method" "ob2_images_id_options" {
   rest_api_id   = aws_api_gateway_rest_api.api.id
@@ -413,7 +366,7 @@ resource "aws_api_gateway_integration" "ob2_assertions_get" {
   http_method             = aws_api_gateway_method.ob2_assertions_get.http_method
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.badges_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["badges-crud"].invoke_arn
 }
 # POST uses NONE auth — the Lambda validates the Cognito JWT from the Authorization header
 resource "aws_api_gateway_method" "ob2_assertions_post" {
@@ -428,7 +381,7 @@ resource "aws_api_gateway_integration" "ob2_assertions_post" {
   http_method             = aws_api_gateway_method.ob2_assertions_post.http_method
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.badges_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["badges-crud"].invoke_arn
 }
 resource "aws_api_gateway_method" "ob2_assertions_options" {
   rest_api_id   = aws_api_gateway_rest_api.api.id
@@ -472,7 +425,7 @@ resource "aws_api_gateway_integration" "ob2_assert_id_get" {
   http_method             = aws_api_gateway_method.ob2_assert_id_get.http_method
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.badges_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["badges-crud"].invoke_arn
 }
 resource "aws_api_gateway_method" "ob2_assert_id_options" {
   rest_api_id   = aws_api_gateway_rest_api.api.id
@@ -516,7 +469,7 @@ resource "aws_api_gateway_integration" "ob2_verify_get" {
   http_method             = aws_api_gateway_method.ob2_verify_get.http_method
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.badges_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["badges-crud"].invoke_arn
 }
 resource "aws_api_gateway_method" "ob2_verify_options" {
   rest_api_id   = aws_api_gateway_rest_api.api.id
@@ -589,7 +542,7 @@ resource "aws_api_gateway_integration" "og_badge_get" {
   http_method             = aws_api_gateway_method.og_badge_get.http_method
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.badges_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["badges-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_method" "og_badge_options" {
@@ -651,7 +604,7 @@ resource "aws_api_gateway_integration" "badges_get" {
   http_method             = aws_api_gateway_method.badges_get.http_method
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.badges_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["badges-crud"].invoke_arn
 }
 
 # POST /badges
@@ -667,7 +620,7 @@ resource "aws_api_gateway_integration" "badges_post" {
   http_method             = aws_api_gateway_method.badges_post.http_method
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.badges_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["badges-crud"].invoke_arn
 }
 
 # OPTIONS /badges
@@ -713,7 +666,7 @@ resource "aws_api_gateway_integration" "badges_id_get" {
   http_method             = aws_api_gateway_method.badges_id_get.http_method
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.badges_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["badges-crud"].invoke_arn
 }
 
 # PUT /badges/{id}
@@ -729,7 +682,7 @@ resource "aws_api_gateway_integration" "badges_id_put" {
   http_method             = aws_api_gateway_method.badges_id_put.http_method
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.badges_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["badges-crud"].invoke_arn
 }
 
 # DELETE /badges/{id}
@@ -745,7 +698,7 @@ resource "aws_api_gateway_integration" "badges_id_delete" {
   http_method             = aws_api_gateway_method.badges_id_delete.http_method
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.badges_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["badges-crud"].invoke_arn
 }
 
 # OPTIONS /badges/{id}
@@ -810,7 +763,7 @@ resource "aws_api_gateway_integration" "badges_id_award_post" {
   http_method             = aws_api_gateway_method.badges_id_award_post.http_method
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.badges_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["badges-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_method" "badges_id_award_delete" {
@@ -825,7 +778,7 @@ resource "aws_api_gateway_integration" "badges_id_award_delete" {
   http_method             = aws_api_gateway_method.badges_id_award_delete.http_method
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.badges_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["badges-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_method" "badges_id_award_options" {

@@ -16,6 +16,10 @@ resource "aws_dynamodb_table" "aws_events" {
     Environment = var.environment
     Project     = "AWSUGMDU"
   }
+
+  point_in_time_recovery {
+    enabled = true
+  }
 }
 
 resource "aws_dynamodb_table" "aws_event_submissions" {
@@ -52,6 +56,10 @@ resource "aws_dynamodb_table" "aws_event_submissions" {
     Environment = var.environment
     Project     = "AWSUGMDU"
   }
+
+  point_in_time_recovery {
+    enabled = true
+  }
 }
 
 # ==========================================
@@ -67,22 +75,17 @@ data "archive_file" "aws_events_crud" {
 resource "aws_lambda_function" "aws_events_crud" {
   filename         = data.archive_file.aws_events_crud.output_path
   function_name    = "AWSEventsCRUD_${var.environment}"
-  role             = aws_iam_role.lambda_execution.arn
+  role             = aws_iam_role.lambda["aws-events-crud"].arn
   handler          = "index.handler"
-  runtime          = "nodejs20.x"
+  runtime          = local.node_runtime
+  publish          = true
   source_code_hash = data.archive_file.aws_events_crud.output_base64sha256
 
   environment {
-    variables = {
-      # Read by verify-auth.js to check sign-in tokens and organiser access.
-      COGNITO_USER_POOL_ID             = aws_cognito_user_pool.user_pool.id
-      COGNITO_CLIENT_ID                = aws_cognito_user_pool_client.web_client.id
-      ADMIN_EMAILS                     = var.admin_emails
-      AWS_EVENTS_TABLE_NAME            = aws_dynamodb_table.aws_events.name
-      AWS_EVENT_SUBMISSIONS_TABLE_NAME = aws_dynamodb_table.aws_event_submissions.name
-      USERS_TABLE_NAME                 = aws_dynamodb_table.users.name
-    }
+    variables = local.lambda_env["aws-events-crud"]
   }
+
+  depends_on = [aws_iam_role_policy.lambda]
 }
 
 resource "aws_cloudwatch_log_group" "aws_events_crud_logs" {
@@ -93,39 +96,6 @@ resource "aws_cloudwatch_log_group" "aws_events_crud_logs" {
 # ==========================================
 # IAM PERMISSIONS
 # ==========================================
-
-resource "aws_iam_policy" "aws_events_dynamodb_access" {
-  name        = "AWSEventsDynamoDBAccess_${var.environment}"
-  description = "IAM policy for AWS Events Lambda to access DynamoDB tables"
-
-  policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [
-      {
-        Effect = "Allow"
-        Action = [
-          "dynamodb:PutItem",
-          "dynamodb:GetItem",
-          "dynamodb:Scan",
-          "dynamodb:Query",
-          "dynamodb:UpdateItem",
-          "dynamodb:DeleteItem"
-        ]
-        Resource = [
-          aws_dynamodb_table.aws_events.arn,
-          aws_dynamodb_table.aws_event_submissions.arn,
-          "${aws_dynamodb_table.aws_event_submissions.arn}/index/*",
-          aws_dynamodb_table.users.arn
-        ]
-      }
-    ]
-  })
-}
-
-resource "aws_iam_role_policy_attachment" "aws_events_dynamodb_attach" {
-  role       = aws_iam_role.lambda_execution.name
-  policy_arn = aws_iam_policy.aws_events_dynamodb_access.arn
-}
 
 # ==========================================
 # API GATEWAY RESOURCES & METHODS
@@ -348,7 +318,7 @@ resource "aws_api_gateway_integration" "aws_events_lambda" {
   http_method             = local.aws_events_integrations[count.index].http_method
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.aws_events_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["aws-events-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "aws_events_options" {

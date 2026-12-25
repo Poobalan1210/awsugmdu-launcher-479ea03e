@@ -1,26 +1,19 @@
+const crypto = require('crypto');
 const { DynamoDBClient } = require('@aws-sdk/client-dynamodb');
-const { DynamoDBDocumentClient, PutCommand, GetCommand, UpdateCommand, QueryCommand, ScanCommand, DeleteCommand } = require('@aws-sdk/lib-dynamodb');
-const { CognitoIdentityProviderClient, AdminDeleteUserCommand } = require('@aws-sdk/client-cognito-identity-provider');
-const { S3Client, DeleteObjectCommand } = require('@aws-sdk/client-s3');
+const { DynamoDBDocumentClient, PutCommand, GetCommand, UpdateCommand } = require('@aws-sdk/lib-dynamodb');
+const { withAccess } = require('./shared/access');
+const { callerId, callerIsAdmin } = require('./shared/verify-auth');
+const { scanAll, queryAll, batchGet } = require('./shared/db');
+const { changePoints, withHistory, baseOf, redeemableOf } = require('./shared/points');
+const { publicUser, isMeetupVerified, profileSlug, indexFields, isMembershipUrl } = require('./shared/people');
+const stages = require('./shared/stages');
+const { deleteAccount } = require('./delete-account');
 
-const client = new DynamoDBClient({ region: process.env.AWS_REGION });
-const docClient = DynamoDBDocumentClient.from(client);
-const cognitoClient = new CognitoIdentityProviderClient({ region: process.env.AWS_REGION });
-const s3Client = new S3Client({ region: process.env.AWS_REGION });
+const docClient = DynamoDBDocumentClient.from(new DynamoDBClient({ region: process.env.AWS_REGION }));
 
 const USERS_TABLE = process.env.USERS_TABLE_NAME || 'awsug-users';
 const COLLEGES_TABLE = process.env.COLLEGES_TABLE_NAME || 'awsug-colleges';
 const CLOUD_CLUBS_TABLE = process.env.CLOUD_CLUBS_TABLE_NAME || 'awsug-cloud_clubs';
-const MEETUPS_TABLE = process.env.MEETUPS_TABLE_NAME || 'awsug-meetups';
-const SPRINTS_TABLE = process.env.SPRINTS_TABLE_NAME || 'awsug-sprints';
-const DISCUSSIONS_TABLE = process.env.DISCUSSIONS_TABLE_NAME || 'awsug-discussions';
-const ORDERS_TABLE = process.env.ORDERS_TABLE_NAME || 'awsug-orders';
-const BUILDER_CONTENT_TABLE = process.env.BUILDER_CONTENT_TABLE_NAME || '';
-const USER_POOL_ID = process.env.COGNITO_USER_POOL_ID;
-const PROFILE_PHOTOS_BUCKET = process.env.PROFILE_PHOTOS_BUCKET;
-const MEETUP_POSTERS_BUCKET = process.env.MEETUP_POSTERS_BUCKET;
-
-const { withVerifiedAuth, callerId, callerIsAdmin } = require('./verify-auth');
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -28,197 +21,64 @@ const corsHeaders = {
   'Access-Control-Allow-Methods': 'GET,POST,PUT,DELETE,OPTIONS',
 };
 
-// ── PII protection ────────────────────────────────────────────────
-// GET /users is reachable without authentication and used to return every
-// field of every member record — including email and meetupEmail — to anyone
-// who called it. The API base is in the public JS bundle, so this was a live
-// address-harvesting endpoint.
-//
-// Rather than add auth across every route (separate, larger work), the actual
-// harm is removed by never serialising contact details to a caller who is not
-// the owner or an organiser. The public leaderboard, profile slugs and member
-// lists only ever needed name, avatar, points and id.
+// What anyone may see of a member is the list in shared/people.js. The member
+// and organisers get the whole profile.
 
-/** Fields that must never reach a caller who is not the owner or an organiser. */
-const PRIVATE_USER_FIELDS = [
-  'email',
-  'meetupEmail',
-  'meetupVerificationStatus',
+// What a member may write on their own profile. Points, badges and roles are
+// awarded by organisers or by the server.
+const MEMBER_FIELDS = [
+  'name', 'avatar', 'bio', 'designation', 'company', 'companyName', 'companyCity', 'country', 'collegeName', 'collegeCity',
+  'linkedIn', 'github', 'twitter', 'meetupEmail', 'userType',
 ];
+const AFFILIATION_FIELDS = ['isCollegeChamp', 'champCollegeId', 'isCloudClub', 'cloudClubId'];
+const ORGANISER_FIELDS = [...MEMBER_FIELDS, ...AFFILIATION_FIELDS, 'rank', 'badges', 'role', 'meetupVerified', 'meetupVerificationStatus', 'hideFromLeaderboard'];
 
-/** Claims of the verified Cognito ID token (see verify-auth.js), or null. */
-function extractClaims(event) {
-  const claims = event?.verifiedClaims;
-  return claims ? { sub: claims.sub, email: claims.email || null } : null;
-}
+const VERIFICATION_BONUS = 100;
 
-/** Organiser by verified configured email, or by an admin/organiser role. */
-async function callerIsOrganiser(event) {
-  return callerIsAdmin(event);
-}
+const respond = (statusCode, body) => ({ statusCode, headers: corsHeaders, body: JSON.stringify(body) });
+const parseBody = (body) => (typeof body === 'string' ? JSON.parse(body) : body) || {};
+const pick = (from, fields) => Object.fromEntries(fields.filter((f) => from[f] !== undefined).map((f) => [f, from[f]]));
 
-// Fields only organisers may set. Points, badges and roles are awarded by
-// organisers or by the server; a member setting them on their own record
-// would let anyone give themselves admin or any number of points.
-const ORGANISER_ONLY_FIELDS = [
-  'role', 'roles', 'points', 'redeemablePoints', 'rank', 'badges',
-  'pointActivities', 'activities', 'hideFromLeaderboard',
-  'meetupVerified', 'meetupVerificationStatus',
-  'isCollegeChamp', 'champCollegeId', 'isCloudClub', 'cloudClubId',
-];
-
-const SIGNUP_AFFILIATION_FIELDS = ['isCollegeChamp', 'champCollegeId', 'isCloudClub', 'cloudClubId'];
-
-// Same rule as the meetup-verification Lambda: a membership URL for the AWS
-// User Group Madurai group is accepted straight away.
-const MEETUP_GROUP_PATH = '/group/36938462';
-
-function redactUser(user) {
-  if (!user) return user;
-  const copy = { ...user };
-  for (const field of PRIVATE_USER_FIELDS) delete copy[field];
-  return copy;
+async function readUser(userId) {
+  return (await docClient.send(new GetCommand({ TableName: USERS_TABLE, Key: { userId }, ConsistentRead: true }))).Item || null;
 }
 
 const handleRequest = async (event) => {
   console.log('Request:', event.httpMethod, event.path || event.resource);
-  
-  // Handle CORS preflight
-  if (event.httpMethod === 'OPTIONS') {
-    return {
-      statusCode: 200,
-      headers: corsHeaders,
-      body: '',
-    };
-  }
-  
+  if (event.httpMethod === 'OPTIONS') return { statusCode: 200, headers: corsHeaders, body: '' };
+
+  // Who may call each route is in shared/access.js.
   try {
-    const { httpMethod, pathParameters, body: requestBody } = event;
-    const userId = pathParameters?.userId;
-    
-    switch (httpMethod) {
-      case 'GET':
-        if (userId) {
-          // Get single user by ID. Contact details only for the owner or an organiser.
-          return await getUser(userId, event);
-        } else {
-          // Get all users. Contact details only for organisers.
-          return await getAllUsers(event);
-        }
-      
-      case 'POST':
-        // Create new user: a member creates their own profile, an organiser anyone's.
-        if (!callerId(event)) return forbidden(401, 'Please sign in again.');
-        return await createUser(requestBody, event);
-      
-      case 'PUT':
-        // Update user
-        if (!userId) {
-          return {
-            statusCode: 400,
-            headers: corsHeaders,
-            body: JSON.stringify({ error: 'userId is required' }),
-          };
-        }
-        if (!callerId(event)) return forbidden(401, 'Please sign in again.');
-        if (callerId(event) !== userId && !(await callerIsAdmin(event))) {
-          return forbidden(403, 'You can only edit your own profile.');
-        }
-        return await updateUser(userId, requestBody, event);
-      
-      case 'DELETE':
-        // Delete user (complete wipe)
-        if (!userId) {
-          return {
-            statusCode: 400,
-            headers: corsHeaders,
-            body: JSON.stringify({ error: 'userId is required' }),
-          };
-        }
-        if (!callerId(event)) return forbidden(401, 'Please sign in again.');
-        if (callerId(event) !== userId && !(await callerIsAdmin(event))) {
-          return forbidden(403, 'You can only delete your own account.');
-        }
-        return await deleteUser(userId);
-      
-      default:
-        return {
-          statusCode: 405,
-          headers: corsHeaders,
-          body: JSON.stringify({ error: 'Method not allowed' }),
-        };
+    const userId = event.pathParameters?.userId;
+    switch (event.httpMethod) {
+      case 'GET': return userId ? await getUser(userId, event) : await listUsers(event);
+      case 'POST': return await createUser(event);
+      case 'PUT': return await updateUser(userId, event);
+      case 'DELETE': return await deleteUser(userId, event);
+      default: return respond(405, { error: 'Method not allowed' });
     }
   } catch (error) {
     console.error('Error:', error);
-    return {
-      statusCode: 500,
-      headers: corsHeaders,
-      body: JSON.stringify({ 
-        error: error.message || 'Internal server error'
-      }),
-    };
+    return respond(500, { error: error.message || 'Internal server error' });
   }
 };
 
-function forbidden(statusCode, error) {
-  return { statusCode, headers: corsHeaders, body: JSON.stringify({ error }) };
+const maySeeAll = async (event, userId) => callerId(event) === userId || callerIsAdmin(event);
+
+/** Anyone may see what a member did, but not who approved it or what they ordered. */
+function publicHistory(user) {
+  const shown = (list) => (list || []).map(({ awardedBy, reviewedBy, orderId, prizeCode, ...entry }) => entry);
+  return {
+    activities: shown((user.activities || []).filter((a) => a.type !== 'store_redeemed')),
+    pointActivities: shown(user.pointActivities),
+  };
 }
 
 async function getUser(userId, event) {
-  try {
-    const result = await docClient.send(new GetCommand({
-      TableName: USERS_TABLE,
-      Key: { userId },
-    }));
-    
-    if (!result.Item) {
-      return {
-        statusCode: 404,
-        headers: corsHeaders,
-        body: JSON.stringify({ error: 'User not found' }),
-      };
-    }
-
-    // The owner must still receive their own email — AuthContext builds the
-    // signed-in User from this response. Everyone else gets the redacted view.
-    const claims = extractClaims(event);
-    const isOwner = Boolean(claims?.sub) && claims.sub === userId;
-    const full = isOwner || (await callerIsOrganiser(event));
-
-    return {
-      statusCode: 200,
-      headers: corsHeaders,
-      body: JSON.stringify(full ? result.Item : redactUser(result.Item)),
-    };
-  } catch (error) {
-    console.error('Error getting user:', error);
-    throw error;
-  }
-}
-
-/**
- * Read every item of a table. A single Scan stops at 1 MB of data, and the
- * users table is past that, so one call silently dropped ~100 members from the
- * members tab, public profile links and every other list built from GET /users.
- */
-async function scanAll(params) {
-  const items = [];
-  let ExclusiveStartKey;
-  do {
-    const page = await docClient.send(new ScanCommand({ ...params, ExclusiveStartKey }));
-    items.push(...(page.Items || []));
-    ExclusiveStartKey = page.LastEvaluatedKey;
-  } while (ExclusiveStartKey);
-  return items;
-}
-
-/** Same rule the site applies: verified, approved, or an older signup/Meetup award. */
-function isMeetupVerified(user) {
-  return !!user.meetupVerified
-    || user.meetupVerificationStatus === 'approved'
-    || (user.pointActivities || []).some((pa) =>
-      pa.type === 'signup' || pa.type === 'meetup_verification' ||
-      String(pa.reason || '').toLowerCase().includes('meetup'));
+  const found = await readUser(userId);
+  if (!found) return respond(404, { error: 'User not found' });
+  const user = await withHistory(docClient, found);
+  return respond(200, (await maySeeAll(event, userId)) ? user : { ...publicUser(user), ...publicHistory(user) });
 }
 
 /**
@@ -246,645 +106,191 @@ function toLeaderboard(users, limit) {
   return limit > 0 ? ranked.slice(0, limit) : ranked;
 }
 
+const usersBySlug = (slug) => (stages.userIndexes()
+  ? queryAll(docClient, {
+    TableName: USERS_TABLE,
+    IndexName: 'slug-index',
+    KeyConditionExpression: 'profileSlug = :slug',
+    ExpressionAttributeValues: { ':slug': slug },
+  }).then((found) => Promise.all(found.map((u) => readUser(u.userId)))).then((users) => users.filter(Boolean))
+  : scanAll(docClient, { TableName: USERS_TABLE }).then((users) => users.filter((u) => profileSlug(u.name, u.userId) === slug)));
+
+const leaderboardUsers = () => (stages.userIndexes()
+  ? queryAll(docClient, {
+    TableName: USERS_TABLE,
+    IndexName: 'leaderboard-index',
+    KeyConditionExpression: 'leaderboard = :all',
+    ExpressionAttributeValues: { ':all': 'all' },
+    ScanIndexForward: false,
+  })
+  : scanAll(docClient, { TableName: USERS_TABLE }));
+
 /**
- * GET /users                             every field (contact details only for organisers)
- * GET /users?view=summary                the same without point and activity history
- * GET /users?view=leaderboard[&limit=N]  ranked, public leaderboard fields only
+ * GET /users                             everyone, without point and activity history
+ * GET /users?view=summary                the same
+ * GET /users?ids=a,b,c                   those members (up to 100)
+ * GET /users?slug=name-1a2b              the member with that profile link
+ * GET /users?view=leaderboard[&limit=N]  ranked, leaderboard fields only
  */
-async function getAllUsers(event) {
-  try {
-    const { view, limit } = event.queryStringParameters || {};
-    const items = await scanAll({ TableName: USERS_TABLE });
-
-    if (view === 'leaderboard') {
-      const users = toLeaderboard(items, Number.parseInt(limit, 10));
-      return {
-        statusCode: 200,
-        headers: corsHeaders,
-        body: JSON.stringify({ users, count: users.length }),
-      };
-    }
-
-    // Organisers keep the full records — the admin members tab, meetup
-    // verification and hackathon judging all need contact details.
-    const full = await callerIsOrganiser(event);
-    const visible = view === 'summary' ? items.map(toSummary) : items;
-    const users = full ? visible : visible.map(redactUser);
-
-    return {
-      statusCode: 200,
-      headers: corsHeaders,
-      body: JSON.stringify({
-        users,
-        count: users.length,
-      }),
-    };
-  } catch (error) {
-    console.error('Error getting all users:', error);
-    throw error;
+async function listUsers(event) {
+  const { view, limit, ids, slug } = event.queryStringParameters || {};
+  if (view === 'leaderboard') {
+    const users = toLeaderboard(await leaderboardUsers(), Number.parseInt(limit, 10));
+    return respond(200, { users, count: users.length });
   }
+
+  let found;
+  if (slug) {
+    found = await usersBySlug(slug);
+  } else if (ids !== undefined) {
+    const wanted = [...new Set(ids.split(',').map((id) => id.trim()).filter(Boolean))];
+    if (wanted.length > 100) return respond(400, { error: 'Ask for at most 100 members at a time.' });
+    found = await batchGet(docClient, USERS_TABLE, wanted.map((userId) => ({ userId })));
+  } else {
+    found = await scanAll(docClient, { TableName: USERS_TABLE });
+  }
+  // Organisers keep the full records: the admin members tab, Meetup
+  // verification and hackathon judging all need contact details.
+  const full = await callerIsAdmin(event);
+  const users = found.map((u) => (full ? toSummary(u) : publicUser(u)));
+  return respond(200, { users, count: users.length });
 }
 
-async function createUser(requestBody, event) {
-  try {
-    const body = typeof requestBody === 'string' ? JSON.parse(requestBody) : requestBody;
-    const organiser = await callerIsAdmin(event);
-    if (!organiser) {
-      // A member only ever creates their own profile, with the email Cognito
-      // holds for them, and without organiser-only fields.
-      if (body.userId && body.userId !== callerId(event)) {
-        return forbidden(403, 'You can only create your own profile.');
-      }
-      body.userId = callerId(event);
-      body.email = event.verifiedClaims.email || body.email;
-      // Signup is where a member picks their own College Champ or Cloud Club.
-      for (const field of ORGANISER_ONLY_FIELDS) {
-        if (!SIGNUP_AFFILIATION_FIELDS.includes(field)) delete body[field];
-      }
-    }
-    const { userId, email, name, ...profileData } = body;
-    
-    if (!userId || !email || !name) {
-      return {
-        statusCode: 400,
-        headers: corsHeaders,
-        body: JSON.stringify({ 
-          error: 'Missing required fields: userId, email, name' 
-        }),
-      };
-    }
-    
-    const now = new Date().toISOString();
+/** The update that writes these fields, keeping the indexes' fields in step. */
+async function saveFields(user, fields) {
+  const next = { ...fields, ...indexFields({ ...user, ...fields }), updatedAt: new Date().toISOString() };
+  const set = Object.entries(next).filter(([, v]) => v !== undefined);
+  const remove = Object.keys(next).filter((k) => next[k] === undefined);
+  const result = await docClient.send(new UpdateCommand({
+    TableName: USERS_TABLE,
+    Key: { userId: user.userId },
+    UpdateExpression: `SET ${set.map(([k]) => `#${k} = :${k}`).join(', ')}${remove.length ? ` REMOVE ${remove.map((k) => `#${k}`).join(', ')}` : ''}`,
+    ConditionExpression: 'attribute_exists(userId)',
+    ExpressionAttributeNames: Object.fromEntries(Object.keys(next).map((k) => [`#${k}`, k])),
+    ExpressionAttributeValues: Object.fromEntries(set.map(([k, v]) => [`:${k}`, v])),
+    ReturnValues: 'ALL_NEW',
+  }));
+  return result.Attributes;
+}
 
+async function createUser(event) {
+  const body = parseBody(event.body);
+  const organiser = await callerIsAdmin(event);
+  if (!organiser && body.userId && body.userId !== callerId(event)) {
+    return respond(403, { error: 'You can only create your own profile.' });
+  }
+  // A member only ever creates their own profile, with the email Cognito
+  // holds for them, and without organiser-only fields.
+  const userId = organiser ? body.userId : callerId(event);
+  const email = organiser ? body.email : event.verifiedClaims.email || body.email;
+  // Signup is where a member picks their own College Champ or Cloud Club.
+  const fields = pick(body, organiser ? ORGANISER_FIELDS : [...MEMBER_FIELDS, ...AFFILIATION_FIELDS]);
+  if (!userId || !email || !fields.name) return respond(400, { error: 'Missing required fields: userId, email, name' });
+
+  const now = new Date().toISOString();
+  let user = {
+    role: 'member',
+    rank: 0,
+    badges: [],
+    meetupVerified: false,
+    meetupVerificationStatus: 'pending',
+    ...fields,
+    userId,
+    email,
+    points: 0,
+    redeemablePoints: 0,
+    pointActivities: [],
+    activities: [],
+    joinedDate: now,
+    createdAt: now,
+    updatedAt: now,
+  };
+  Object.assign(user, indexFields(user));
+  if (user.leaderboard === undefined) delete user.leaderboard;
+  try {
+    await docClient.send(new PutCommand({ TableName: USERS_TABLE, Item: user, ConditionExpression: 'attribute_not_exists(userId)' }));
+  } catch (error) {
+    if (error.name !== 'ConditionalCheckFailedException') throw error;
     // A repeated POST (signup retried, or the sign-in recovery racing the
-    // signup form) must never wipe what the member has already earned.
-    const existing = (await docClient.send(new GetCommand({
-      TableName: USERS_TABLE,
-      Key: { userId },
-    }))).Item;
+    // signup form) only updates the profile; everything earned stays.
+    const existing = await readUser(userId);
+    user = await saveFields(existing, { ...pick(fields, [...MEMBER_FIELDS, ...AFFILIATION_FIELDS]), email });
+  }
 
-    // Default role is 'member' for all users
-    const userProfile = {
-      userId,
-      email,
-      name,
-      ...profileData,
-      role: profileData.role || 'member',
-      points: profileData.points || 0,
-      redeemablePoints: profileData.redeemablePoints ?? profileData.points ?? 0,
-      rank: profileData.rank || 0,
-      badges: profileData.badges || [],
-      pointActivities: [],
-      activities: [],
-      meetupVerified: profileData.meetupVerified || false,
-      meetupVerificationStatus: profileData.meetupVerificationStatus || 'pending',
-      joinedDate: now,
-      createdAt: now,
-      updatedAt: now,
-    };
-    if (existing) {
-      for (const field of [...ORGANISER_ONLY_FIELDS, 'joinedDate', 'createdAt']) {
-        if (existing[field] !== undefined) userProfile[field] = existing[field];
-      }
-    }
-    
-    await docClient.send(new PutCommand({
-      TableName: USERS_TABLE,
-      Item: userProfile,
+  if (fields.isCollegeChamp && fields.champCollegeId) await addToGroup(COLLEGES_TABLE, fields.champCollegeId, userId);
+  if (fields.isCloudClub && fields.cloudClubId) await addToGroup(CLOUD_CLUBS_TABLE, fields.cloudClubId, userId);
+  return respond(201, { success: true, userId, user });
+}
+
+/** Put a new member on their college's or cloud club's list. */
+async function addToGroup(table, id, userId) {
+  try {
+    await docClient.send(new UpdateCommand({
+      TableName: table,
+      Key: { id },
+      UpdateExpression: 'SET members = list_append(if_not_exists(members, :empty), :user), updatedAt = :now',
+      ConditionExpression: 'attribute_exists(id) AND (attribute_not_exists(members) OR NOT contains(members, :id))',
+      ExpressionAttributeValues: { ':empty': [], ':user': [userId], ':id': userId, ':now': new Date().toISOString() },
     }));
-    
-    // If user selected College Champ, add them to the college's members list
-    if (profileData.isCollegeChamp && profileData.champCollegeId) {
-      try {
-        const college = await docClient.send(new GetCommand({
-          TableName: COLLEGES_TABLE,
-          Key: { id: profileData.champCollegeId },
-        }));
-        
-        if (college.Item) {
-          const members = college.Item.members || [];
-          if (!members.includes(userId)) {
-            members.push(userId);
-            await docClient.send(new UpdateCommand({
-              TableName: COLLEGES_TABLE,
-              Key: { id: profileData.champCollegeId },
-              UpdateExpression: 'SET members = :members, updatedAt = :updatedAt',
-              ExpressionAttributeValues: {
-                ':members': members,
-                ':updatedAt': new Date().toISOString(),
-              },
-            }));
-          }
-        }
-      } catch (collegeError) {
-        console.error('Failed to add user to college:', collegeError);
-        // Non-blocking - profile was created successfully
-      }
-    }
-    
-    // If user selected Cloud Club, add them to the club's members list
-    if (profileData.isCloudClub && profileData.cloudClubId) {
-      try {
-        const club = await docClient.send(new GetCommand({
-          TableName: CLOUD_CLUBS_TABLE,
-          Key: { id: profileData.cloudClubId },
-        }));
-        
-        if (club.Item) {
-          const members = club.Item.members || [];
-          if (!members.includes(userId)) {
-            members.push(userId);
-            await docClient.send(new UpdateCommand({
-              TableName: CLOUD_CLUBS_TABLE,
-              Key: { id: profileData.cloudClubId },
-              UpdateExpression: 'SET members = :members, updatedAt = :updatedAt',
-              ExpressionAttributeValues: {
-                ':members': members,
-                ':updatedAt': new Date().toISOString(),
-              },
-            }));
-          }
-        }
-      } catch (clubError) {
-        console.error('Failed to add user to cloud club:', clubError);
-        // Non-blocking - profile was created successfully
-      }
-    }
-    
-    return {
-      statusCode: 201,
-      headers: corsHeaders,
-      body: JSON.stringify({ 
-        success: true, 
-        userId,
-        user: userProfile,
-      }),
-    };
   } catch (error) {
-    console.error('Error creating user:', error);
-    throw error;
+    // Already on it, or no such group. The profile was created either way.
+    if (error.name !== 'ConditionalCheckFailedException') console.error(`Failed to add user to ${table}:`, error);
   }
 }
 
-async function updateUser(userId, requestBody, event) {
-  try {
-    const body = typeof requestBody === 'string' ? JSON.parse(requestBody) : requestBody;
-    if (!(await callerIsAdmin(event))) {
-      // The owner's own Meetup verification is the one organiser-only change a
-      // member may make, and only on the same terms as the verification Lambda.
-      const wantsVerified = body.meetupVerified === true;
-      const wantsStatus = body.meetupVerificationStatus;
-      for (const field of ORGANISER_ONLY_FIELDS) delete body[field];
-      const url = String(body.meetupEmail || '');
-      if (wantsVerified && url.includes(MEETUP_GROUP_PATH)) {
-        body.meetupVerified = true;
-        body.meetupVerificationStatus = 'approved';
-      } else if (wantsStatus === 'pending') {
-        body.meetupVerificationStatus = 'pending';
-      }
-    }
-    
-    // First check if user exists
-    const existingUser = await docClient.send(new GetCommand({
-      TableName: USERS_TABLE,
-      Key: { userId },
-    }));
-    
-    if (!existingUser.Item) {
-      return {
-        statusCode: 404,
-        headers: corsHeaders,
-        body: JSON.stringify({ error: 'User not found' }),
-      };
-    }
-    
-    // Build update expression
-    const updateExpressions = [];
-    const expressionAttributeNames = {};
-    const expressionAttributeValues = {};
-    
-    // Check if meetupVerified is being updated from false to true
-    if (body.meetupVerified === true && existingUser.Item.meetupVerified !== true) {
-      const existingPointActivities = existingUser.Item.pointActivities || [];
-      const hasLegacySignupBonus = existingPointActivities.some(a => a.type === 'signup');
+async function updateUser(userId, event) {
+  const body = parseBody(event.body);
+  const organiser = await callerIsAdmin(event);
+  const fields = pick(body, organiser ? ORGANISER_FIELDS : MEMBER_FIELDS);
+  const user = await readUser(userId);
+  if (!user) return respond(404, { error: 'User not found' });
 
-      // Only award verification points if the user hasn't received the legacy signup bonus
-      if (!hasLegacySignupBonus) {
-        const VERIFICATION_BONUS = 100;
-        const now = new Date().toISOString();
-        const newPoints = (existingUser.Item.points || 0) + VERIFICATION_BONUS;
-        const newRedeemable = (existingUser.Item.redeemablePoints || 0) + VERIFICATION_BONUS;
-        
-        const verificationPointActivity = {
-          id: `pa-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`,
-          userId,
-          points: VERIFICATION_BONUS,
-          reason: 'Meetup verification bonus',
-          type: 'meetup_verification',
-          awardedBy: 'system',
-          awardedAt: now,
-        };
-
-        const verificationActivity = {
-          type: 'points_awarded',
-          points: VERIFICATION_BONUS,
-          reason: 'Meetup verification bonus',
-          pointType: 'meetup_verification',
-          awardedBy: 'system',
-          timestamp: now,
-        };
-
-        const existingActivities = existingUser.Item.activities || [];
-        
-        body.points = newPoints;
-        body.redeemablePoints = newRedeemable;
-        body.pointActivities = [...existingPointActivities, verificationPointActivity];
-        body.activities = [...existingActivities, verificationActivity];
-      }
+  if (!organiser) {
+    // Their own Meetup verification is the one organiser-only change a member
+    // may make, and only on the same terms as the verification Lambda.
+    if (body.meetupVerified === true && isMembershipUrl(body.meetupEmail)) {
+      Object.assign(fields, { meetupVerified: true, meetupVerificationStatus: 'approved' });
+    } else if (body.meetupVerificationStatus === 'pending' && !user.meetupVerified) {
+      fields.meetupVerificationStatus = 'pending';
     }
-    
-    // Fields that can be updated
-    const updatableFields = [
-      'name', 'avatar', 'bio', 'designation', 'company', 'companyCity', 'country',
-      'collegeName', 'collegeCity', 'isCollegeChamp', 'champCollegeId',
-      'isCloudClub', 'cloudClubId',
-      'linkedIn', 'github', 'twitter', 'meetupEmail', 'userType',
-      'points', 'redeemablePoints', 'rank', 'badges', 'role', 'meetupVerified', 'meetupVerificationStatus',
-      'pointActivities', 'activities', 'hideFromLeaderboard'
-    ];
-    
-    updatableFields.forEach(field => {
-      if (body[field] !== undefined) {
-        updateExpressions.push(`#${field} = :${field}`);
-        expressionAttributeNames[`#${field}`] = field;
-        expressionAttributeValues[`:${field}`] = body[field];
-      }
+  }
+  const setsPoints = organiser && (body.points !== undefined || body.redeemablePoints !== undefined);
+  if (Object.keys(fields).length === 0 && !setsPoints) return respond(400, { error: 'No valid fields to update' });
+
+  if (setsPoints) {
+    const points = body.points === undefined ? 0 : Number(body.points) - baseOf(user);
+    const spendable = body.redeemablePoints === undefined ? points : Number(body.redeemablePoints) - redeemableOf(user);
+    if (!Number.isInteger(points) || !Number.isInteger(spendable)) return respond(400, { error: 'Points must be whole numbers' });
+    await changePoints(docClient, {
+      userId, points, spendable, entryKey: `adjustment#${crypto.randomUUID()}`, type: 'adhoc', reason: 'Balance set by an organiser', awardedBy: callerId(event),
     });
-    
-    if (updateExpressions.length === 0) {
-      return {
-        statusCode: 400,
-        headers: corsHeaders,
-        body: JSON.stringify({ error: 'No valid fields to update' }),
-      };
-    }
-    
-    // Always update the updatedAt timestamp
-    updateExpressions.push('#updatedAt = :updatedAt');
-    expressionAttributeNames['#updatedAt'] = 'updatedAt';
-    expressionAttributeValues[':updatedAt'] = new Date().toISOString();
-    
-    const result = await docClient.send(new UpdateCommand({
-      TableName: USERS_TABLE,
-      Key: { userId },
-      UpdateExpression: `SET ${updateExpressions.join(', ')}`,
-      ExpressionAttributeNames: expressionAttributeNames,
-      ExpressionAttributeValues: expressionAttributeValues,
-      ReturnValues: 'ALL_NEW',
-    }));
-    
-    return {
-      statusCode: 200,
-      headers: corsHeaders,
-      body: JSON.stringify({
-        success: true,
-        user: result.Attributes,
-      }),
-    };
-  } catch (error) {
-    console.error('Error updating user:', error);
-    throw error;
   }
+  if (fields.meetupVerified === true && user.meetupVerified !== true) await awardVerificationBonus(user);
+  const saved = Object.keys(fields).length > 0 ? await saveFields(user, fields) : await readUser(userId);
+  return respond(200, { success: true, user: await withHistory(docClient, saved) });
 }
 
-async function deleteUser(userId) {
-  try {
-    console.log(`Starting complete wipe for user: ${userId}`);
-    
-    // 0. Fetch user profile first to get identifying file links
-    const userResult = await docClient.send(new GetCommand({
-      TableName: USERS_TABLE,
-      Key: { userId }
-    }));
-    const userProfile = userResult.Item;
-    
-    // 1. Clean up Meetups
-    await cleanupTableEntries(MEETUPS_TABLE, userId, ['registeredUsers', 'speakers', 'hosts', 'volunteers']);
-    
-    // 2. Clean up Sprints (includes S3 deletion for submissions)
-    await cleanupTableEntries(SPRINTS_TABLE, userId, ['registeredUsers', 'submissions']);
-    
-    // 3. Clean up Colleges
-    await cleanupTableEntries(COLLEGES_TABLE, userId, ['members']);
-    
-    // 4. Clean up Cloud Clubs
-    await cleanupTableEntries(CLOUD_CLUBS_TABLE, userId, ['members']);
-    
-    // 5. Clean up Orders
-    await deleteUserOrders(userId);
-    
-    // 6. Clean up Discussions
-    await cleanupDiscussions(userId);
-
-    // 6b. Clean up Builder Center suggestions and claims
-    await cleanupBuilderContent(userId);
-    
-    // 7. Clean up S3 assets (Avatar)
-    if (userProfile?.avatar) {
-      await deleteS3ObjectFromUrl(userProfile.avatar);
-    }
-    
-    // 8. Delete from Cognito
-    if (USER_POOL_ID) {
-      try {
-        await cognitoClient.send(new AdminDeleteUserCommand({
-          UserPoolId: USER_POOL_ID,
-          Username: userId
-        }));
-        console.log(`Deleted user ${userId} from Cognito`);
-      } catch (cognitoError) {
-        console.error(`Error deleting user ${userId} from Cognito:`, cognitoError);
-        // If user doesn't exist in Cognito, continue
-      }
-    }
-    
-    // 9. Delete from Users table
-    await docClient.send(new DeleteCommand({
-      TableName: USERS_TABLE,
-      Key: { userId },
-    }));
-    
-    console.log(`Successfully completed wipe for user: ${userId}`);
-    
-    return {
-      statusCode: 200,
-      headers: corsHeaders,
-      body: JSON.stringify({ 
-        success: true,
-        message: 'Account and all associated data deleted successfully',
-      }),
-    };
-  } catch (error) {
-    console.error('Error during user deletion:', error);
-    throw error;
-  }
+/** Once per member, and not for those given the older signup bonus instead. */
+async function awardVerificationBonus(user) {
+  if ((user.pointActivities || []).some((a) => a.type === 'signup' || a.type === 'meetup_verification')) return;
+  const now = new Date().toISOString();
+  const reason = 'Meetup verification bonus';
+  await changePoints(docClient, {
+    userId: user.userId, points: VERIFICATION_BONUS, reason, type: 'meetup_verification', entryKey: 'meetup-verification', now,
+    activity: { type: 'points_awarded', points: VERIFICATION_BONUS, reason, pointType: 'meetup_verification', awardedBy: 'system', timestamp: now },
+  });
 }
 
-/**
- * Helper to delete an S3 object from its public/CloudFront URL
- */
-async function deleteS3ObjectFromUrl(url) {
-  try {
-    if (!url || typeof url !== 'string') return;
-    
-    console.log(`Attempting to delete S3 asset: ${url}`);
-    
-    let bucketName = '';
-    let key = '';
-    
-    // Extract key from URL
-    // Examples:
-    // https://awsug-profile-photos.s3.region.amazonaws.com/profiles/123-file.png
-    // https://d123.cloudfront.net/profiles/123-file.png
-    
-    const urlObj = new URL(url);
-    const path = urlObj.pathname.startsWith('/') ? urlObj.pathname.substring(1) : urlObj.pathname;
-    
-    if (url.includes('profile-photos')) {
-      bucketName = PROFILE_PHOTOS_BUCKET;
-    } else if (url.includes('meetup-posters')) {
-      bucketName = MEETUP_POSTERS_BUCKET;
-    } else {
-      // Fallback: try to guess bucket from hostname or just check common prefixes
-      if (path.startsWith('profiles/') || path.startsWith('college-documents/') || path.startsWith('cloud-club-')) {
-        bucketName = PROFILE_PHOTOS_BUCKET;
-      } else if (path.startsWith('posters/') || path.startsWith('event-')) {
-        bucketName = MEETUP_POSTERS_BUCKET;
-      }
-    }
-    
-    if (bucketName && path) {
-      await s3Client.send(new DeleteObjectCommand({
-        Bucket: bucketName,
-        Key: path
-      }));
-      console.log(`Deleted S3 object: ${bucketName}/${path}`);
-    }
-  } catch (error) {
-    console.error(`Failed to delete S3 asset ${url}:`, error);
+async function deleteUser(userId, event) {
+  const result = await deleteAccount(docClient, userId, callerId(event));
+  if (result.failed.length > 0) {
+    return respond(500, {
+      success: false,
+      error: 'Some of your data could not be deleted, so your account is still here. Please try again in a few minutes.',
+      failed: result.failed,
+    });
   }
+  return respond(200, { success: true, message: 'Account and all associated data deleted successfully' });
 }
 
-/**
- * Generic function to remove userId from arrays in table items
- */
-async function cleanupTableEntries(tableName, userId, arrayFields) {
-  try {
-    console.log(`Cleaning up ${tableName} for user ${userId}`);
-    const result = await docClient.send(new ScanCommand({
-      TableName: tableName
-    }));
-    
-    for (const item of (result.Items || [])) {
-      let needsUpdate = false;
-      const updates = {};
-      
-      for (const field of arrayFields) {
-        if (item[field] && Array.isArray(item[field])) {
-          const originalLength = item[field].length;
-          
-          // Handle S3 document deletion for Sprint Submissions
-          if (tableName === SPRINTS_TABLE && field === 'submissions') {
-            const userSubmissions = item[field].filter(s => s.userId === userId);
-            for (const sub of userSubmissions) {
-              if (sub.supportingDocuments && Array.isArray(sub.supportingDocuments)) {
-                for (const doc of sub.supportingDocuments) {
-                  if (doc.url) await deleteS3ObjectFromUrl(doc.url);
-                }
-              }
-            }
-          }
-          
-          // Filter out user from arrays
-          item[field] = item[field].filter(entry => {
-            const entryId = typeof entry === 'string' ? entry : entry.userId;
-            return entryId !== userId;
-          });
-          
-          if (item[field].length !== originalLength) {
-            needsUpdate = true;
-            updates[field] = item[field];
-          }
-        }
-      }
-      
-      if (needsUpdate) {
-        const updateExpressions = Object.keys(updates).map(f => `#${f} = :${f}`);
-        const expressionAttributeNames = {};
-        const expressionAttributeValues = {};
-        
-        Object.keys(updates).forEach(f => {
-          expressionAttributeNames[`#${f}`] = f;
-          expressionAttributeValues[`:${f}`] = updates[f];
-        });
-        
-        await docClient.send(new UpdateCommand({
-          TableName: tableName,
-          Key: { id: item.id },
-          UpdateExpression: `SET ${updateExpressions.join(', ')}`,
-          ExpressionAttributeNames: expressionAttributeNames,
-          ExpressionAttributeValues: expressionAttributeValues
-        }));
-      }
-    }
-  } catch (error) {
-    console.error(`Error cleaning up ${tableName}:`, error);
-    // Don't fail the whole process if one table cleanup fails
-  }
-}
-
-/** Delete one of the Builder Center table's locks if this member holds it. */
-async function releaseBuilderLock(partition, itemKey, userId) {
-  try {
-    await docClient.send(new DeleteCommand({
-      TableName: BUILDER_CONTENT_TABLE,
-      Key: { userId: partition, itemKey },
-      ConditionExpression: 'ownerUserId = :u',
-      ExpressionAttributeValues: { ':u': userId },
-    }));
-  } catch (lockError) {
-    if (lockError.name !== 'ConditionalCheckFailedException') throw lockError;
-  }
-}
-
-/**
- * Remove the member's Builder Center items, and the locks they hold: claim
- * locks, so another account matched to the same author can claim those
- * articles, and the lock on a Builder Center account they linked or typed in.
- */
-async function cleanupBuilderContent(userId) {
-  // Partitions starting with "__" hold the table's settings, locks and sync state.
-  if (!BUILDER_CONTENT_TABLE || String(userId).startsWith('__')) return;
-  try {
-    const items = [];
-    let ExclusiveStartKey;
-    do {
-      const page = await docClient.send(new QueryCommand({
-        TableName: BUILDER_CONTENT_TABLE,
-        KeyConditionExpression: 'userId = :u',
-        ExpressionAttributeValues: { ':u': userId },
-        ExclusiveStartKey,
-      }));
-      items.push(...(page.Items || []));
-      ExclusiveStartKey = page.LastEvaluatedKey;
-    } while (ExclusiveStartKey);
-
-    for (const item of items) {
-      const key = String(item.itemKey || '');
-      if (key.startsWith('article#') && item.status === 'claimed') {
-        await releaseBuilderLock('__claimed__', key, userId);
-      }
-      if (key.startsWith('link#') && item.status === 'verified' && item.alias) {
-        await releaseBuilderLock('__aliases__', item.alias, userId);
-      }
-      if (key.startsWith('link#') && item.status === 'added' && item.alias) {
-        await releaseBuilderLock('__aliasentry__', item.alias, userId);
-      }
-      await docClient.send(new DeleteCommand({
-        TableName: BUILDER_CONTENT_TABLE,
-        Key: { userId, itemKey: item.itemKey },
-      }));
-    }
-    console.log(`Deleted ${items.length} Builder Center items for user ${userId}`);
-  } catch (error) {
-    console.error('Error cleaning up Builder Center items:', error);
-    // Don't fail the whole process if one table cleanup fails
-  }
-}
-
-async function deleteUserOrders(userId) {
-  try {
-    console.log(`Deleting orders for user ${userId}`);
-    const result = await docClient.send(new QueryCommand({
-      TableName: ORDERS_TABLE,
-      IndexName: 'userId-index', // Assuming this GSI exists based on common patterns
-      KeyConditionExpression: 'userId = :userId',
-      ExpressionAttributeValues: { ':userId': userId }
-    }));
-    
-    for (const order of (result.Items || [])) {
-      await docClient.send(new DeleteCommand({
-        TableName: ORDERS_TABLE,
-        Key: { id: order.id }
-      }));
-    }
-  } catch (error) {
-    console.error(`Error deleting orders:`, error);
-  }
-}
-
-async function cleanupDiscussions(userId) {
-  try {
-    console.log(`Cleaning up discussions for user ${userId}`);
-    const result = await docClient.send(new ScanCommand({
-      TableName: DISCUSSIONS_TABLE
-    }));
-    
-    for (const post of (result.Items || [])) {
-      // 1. Delete posts made by user
-      if (post.userId === userId) {
-        await docClient.send(new DeleteCommand({
-          TableName: DISCUSSIONS_TABLE,
-          Key: { id: post.id }
-        }));
-        continue;
-      }
-      
-      // 2. Remove from replies and likedBy in others' posts
-      let needsUpdate = false;
-      const updates = {};
-      
-      if (post.replies && Array.isArray(post.replies)) {
-        const originalLength = post.replies.length;
-        post.replies = post.replies.filter(r => r.userId !== userId);
-        if (post.replies.length !== originalLength) {
-          needsUpdate = true;
-          updates.replies = post.replies;
-        }
-      }
-      
-      if (post.likedBy && Array.isArray(post.likedBy)) {
-        const originalLength = post.likedBy.length;
-        post.likedBy = post.likedBy.filter(uId => uId !== userId);
-        if (post.likedBy.length !== originalLength) {
-          needsUpdate = true;
-          updates.likedBy = post.likedBy;
-          updates.likes = post.likedBy.length;
-        }
-      }
-      
-      if (needsUpdate) {
-        const updateExpressions = Object.keys(updates).map(f => `#${f} = :${f}`);
-        const expressionAttributeNames = {};
-        const expressionAttributeValues = {};
-        
-        Object.keys(updates).forEach(f => {
-          expressionAttributeNames[`#${f}`] = f;
-          expressionAttributeValues[`:${f}`] = updates[f];
-        });
-        
-        await docClient.send(new UpdateCommand({
-          TableName: DISCUSSIONS_TABLE,
-          Key: { id: post.id },
-          UpdateExpression: `SET ${updateExpressions.join(', ')}`,
-          ExpressionAttributeNames: expressionAttributeNames,
-          ExpressionAttributeValues: expressionAttributeValues
-        }));
-      }
-    }
-  } catch (error) {
-    console.error('Error cleaning up discussions:', error);
-  }
-}
-
-exports.handler = withVerifiedAuth(handleRequest);
+exports.handler = withAccess('users', handleRequest);

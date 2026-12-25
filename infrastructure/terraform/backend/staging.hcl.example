@@ -1,0 +1,11 @@
+# Staging is a separate AWS account, so nothing there can touch members' data.
+#
+#   1. Copy this to staging.hcl and put the staging account's number in it.
+#   2. Copy staging.tfvars.example to staging.tfvars.
+#   3. With AWS_PROFILE set to the staging account: scripts/bootstrap-state.sh staging
+#   4. ./deploy.sh --env staging
+bucket         = "awsug-terraform-state-STAGING_ACCOUNT_ID"
+key            = "awsug-infrastructure/terraform.tfstate"
+region         = "us-east-1"
+dynamodb_table = "awsug-terraform-lock"
+encrypt        = true

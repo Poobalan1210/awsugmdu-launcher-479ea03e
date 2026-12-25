@@ -186,86 +186,6 @@ resource "aws_dynamodb_table" "hackathon_api_keys" {
 }
 
 # ------------------------------------------
-# IAM
-# Per-domain inline policy on the shared lambda role, following the pattern in
-# kironomics.tf. SES send is needed for team invites and join-request emails.
-# ------------------------------------------
-resource "aws_iam_role_policy" "lambda_hackathons" {
-  name = "${var.project_name}-lambda-hackathons-policy"
-  role = aws_iam_role.lambda_execution.id
-
-  policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [
-      {
-        Effect = "Allow"
-        Action = [
-          "dynamodb:PutItem",
-          "dynamodb:GetItem",
-          "dynamodb:UpdateItem",
-          "dynamodb:DeleteItem",
-          "dynamodb:Query",
-          "dynamodb:Scan",
-        ]
-        Resource = [
-          aws_dynamodb_table.hackathons.arn,
-          "${aws_dynamodb_table.hackathons.arn}/index/*",
-          aws_dynamodb_table.hackathon_teams.arn,
-          "${aws_dynamodb_table.hackathon_teams.arn}/index/*",
-          aws_dynamodb_table.hackathon_submissions.arn,
-          "${aws_dynamodb_table.hackathon_submissions.arn}/index/*",
-          aws_dynamodb_table.hackathon_api_keys.arn,
-        ]
-      },
-      {
-        # Users: read to resolve the caller's role and look up invitees by email;
-        # update to credit points, redeemablePoints and the point-activity trail
-        # when a submission is approved (and to reverse them if it's revised).
-        Effect = "Allow"
-        Action = [
-          "dynamodb:GetItem",
-          "dynamodb:Query",
-          "dynamodb:UpdateItem",
-        ]
-        Resource = [
-          aws_dynamodb_table.users.arn,
-          "${aws_dynamodb_table.users.arn}/index/*",
-        ]
-      },
-      {
-        # Meetups: read to find events linked to a hackathon, and update only to
-        # clear meetup.hackathonId when that hackathon is deleted.
-        Effect = "Allow"
-        Action = [
-          "dynamodb:Scan",
-          "dynamodb:UpdateItem",
-        ]
-        Resource = [aws_dynamodb_table.meetups.arn]
-      },
-      {
-        # Sprints: a hackathon that runs under a sprint mirrors its participants
-        # into that sprint's registeredUsers. Read to re-derive the participant
-        # count, update to append. No delete, no write to any other attribute.
-        Effect = "Allow"
-        Action = [
-          "dynamodb:GetItem",
-          "dynamodb:UpdateItem",
-        ]
-        Resource = [aws_dynamodb_table.sprints.arn]
-      },
-      {
-        Effect = "Allow"
-        Action = [
-          "ses:SendEmail",
-          "ses:SendRawEmail",
-        ]
-        Resource = "*"
-      },
-    ]
-  })
-}
-
-# ------------------------------------------
 # LAMBDA FUNCTION
 # ------------------------------------------
 data "archive_file" "hackathons_crud" {
@@ -278,10 +198,11 @@ data "archive_file" "hackathons_crud" {
 resource "aws_lambda_function" "hackathons_crud" {
   filename         = data.archive_file.hackathons_crud.output_path
   function_name    = "${var.project_name}-hackathons-crud"
-  role             = aws_iam_role.lambda_execution.arn
+  role             = aws_iam_role.lambda["hackathons-crud"].arn
   handler          = "index.handler"
   source_code_hash = data.archive_file.hackathons_crud.output_base64sha256
-  runtime          = "nodejs20.x"
+  runtime          = local.node_runtime
+  publish          = true
   timeout          = 30
   # A kit download holds GitHub's archive, the renamed copy and the base64
   # response in memory at once, about 25 MB more than other requests. At the
@@ -289,31 +210,20 @@ resource "aws_lambda_function" "hackathons_crud" {
   memory_size = 256
 
   environment {
-    variables = {
-      HACKATHONS_TABLE_NAME            = aws_dynamodb_table.hackathons.name
-      HACKATHON_TEAMS_TABLE_NAME       = aws_dynamodb_table.hackathon_teams.name
-      HACKATHON_SUBMISSIONS_TABLE_NAME = aws_dynamodb_table.hackathon_submissions.name
-      USERS_TABLE_NAME                 = aws_dynamodb_table.users.name
-      MEETUPS_TABLE_NAME               = aws_dynamodb_table.meetups.name
-      SPRINTS_TABLE_NAME               = aws_dynamodb_table.sprints.name
-      SES_FROM_EMAIL                   = "info@awsugmdu.in"
-      APP_URL                          = "https://www.awsugmdu.in"
-      ADMIN_EMAILS                     = var.admin_emails
-      # Kit downloads: verify the member's sign-in token, then read the private
-      # kit repo with a read-only token.
-      COGNITO_USER_POOL_ID = aws_cognito_user_pool.user_pool.id
-      COGNITO_CLIENT_ID    = aws_cognito_user_pool_client.web_client.id
-      KIT_GITHUB_TOKEN     = var.kit_github_token
-      # Team API keys: one Decider Cloud user per team, keys kept in their own table.
-      HACKATHON_API_KEYS_TABLE_NAME = aws_dynamodb_table.hackathon_api_keys.name
-      DECIDER_API_URL               = var.decider_api_url
-      DECIDER_PLATFORM_TOKEN        = var.decider_platform_token
-    }
+    variables = merge(local.lambda_env["hackathons-crud"], {
+      SES_FROM_EMAIL         = var.email_from
+      APP_URL                = var.app_url
+      KIT_GITHUB_TOKEN       = var.kit_github_token
+      DECIDER_API_URL        = var.decider_api_url
+      DECIDER_PLATFORM_TOKEN = var.decider_platform_token
+    })
   }
 
   tags = {
     Name = "${var.project_name}-hackathons-crud"
   }
+
+  depends_on = [aws_iam_role_policy.lambda]
 }
 
 resource "aws_cloudwatch_log_group" "hackathons_crud_logs" {
@@ -362,7 +272,7 @@ resource "aws_api_gateway_integration" "hackathons_any_lambda" {
   http_method             = aws_api_gateway_method.hackathons_any.http_method
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.hackathons_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["hackathons-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "hackathons_proxy_any_lambda" {
@@ -371,7 +281,7 @@ resource "aws_api_gateway_integration" "hackathons_proxy_any_lambda" {
   http_method             = aws_api_gateway_method.hackathons_proxy_any.http_method
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.hackathons_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["hackathons-crud"].invoke_arn
 }
 
 resource "aws_lambda_permission" "apigw_hackathons" {

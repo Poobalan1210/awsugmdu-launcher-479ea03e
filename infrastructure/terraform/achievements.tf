@@ -19,6 +19,10 @@ resource "aws_dynamodb_table" "achievements" {
     Environment = var.environment
     Project     = "AWSUGMDU"
   }
+
+  point_in_time_recovery {
+    enabled = true
+  }
 }
 
 # ------------------------------------------
@@ -33,64 +37,27 @@ data "archive_file" "achievements_crud" {
 resource "aws_lambda_function" "achievements_crud" {
   filename         = data.archive_file.achievements_crud.output_path
   function_name    = "AchievementsCRUD_${var.environment}"
-  role             = aws_iam_role.lambda_execution.arn
+  role             = aws_iam_role.lambda["achievements-crud"].arn
   handler          = "index.handler"
-  runtime          = "nodejs20.x"
+  runtime          = local.node_runtime
+  publish          = true
   timeout          = 30
   source_code_hash = data.archive_file.achievements_crud.output_base64sha256
 
   environment {
-    variables = {
-      # Read by verify-auth.js to check sign-in tokens and organiser access.
-      COGNITO_USER_POOL_ID    = aws_cognito_user_pool.user_pool.id
-      COGNITO_CLIENT_ID       = aws_cognito_user_pool_client.web_client.id
-      USERS_TABLE_NAME        = aws_dynamodb_table.users.name
-      ADMIN_EMAILS            = var.admin_emails
-      ACHIEVEMENTS_TABLE_NAME = aws_dynamodb_table.achievements.name
-    }
+    variables = local.lambda_env["achievements-crud"]
   }
 
   tags = {
     Name = "AchievementsCRUD_${var.environment}"
   }
+
+  depends_on = [aws_iam_role_policy.lambda]
 }
 
 resource "aws_cloudwatch_log_group" "achievements_crud_logs" {
   name              = "/aws/lambda/${aws_lambda_function.achievements_crud.function_name}"
   retention_in_days = 14
-}
-
-# ------------------------------------------
-# IAM PERMISSIONS
-# ------------------------------------------
-resource "aws_iam_policy" "achievements_dynamodb_access" {
-  name        = "AchievementsDynamoDBAccess_${var.environment}"
-  description = "IAM policy for Achievements Lambda to access its DynamoDB table"
-
-  policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [
-      {
-        Effect = "Allow"
-        Action = [
-          "dynamodb:PutItem",
-          "dynamodb:GetItem",
-          "dynamodb:Scan",
-          "dynamodb:Query",
-          "dynamodb:UpdateItem",
-          "dynamodb:DeleteItem"
-        ]
-        Resource = [
-          aws_dynamodb_table.achievements.arn
-        ]
-      }
-    ]
-  })
-}
-
-resource "aws_iam_role_policy_attachment" "achievements_dynamodb_attach" {
-  role       = aws_iam_role.lambda_execution.name
-  policy_arn = aws_iam_policy.achievements_dynamodb_access.arn
 }
 
 # ------------------------------------------
@@ -195,7 +162,7 @@ resource "aws_api_gateway_integration" "achievements_lambda" {
   http_method             = local.achievements_integrations[count.index].http_method
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.achievements_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["achievements-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "achievements_options" {

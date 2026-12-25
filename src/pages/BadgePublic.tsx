@@ -22,9 +22,11 @@ import {
   Tooltip, TooltipContent, TooltipTrigger,
 } from '@/components/ui/tooltip';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
-import { getAllUsers, getUserProfile } from '@/lib/userProfile';
-import { mockBadges, Badge, User as UserType } from '@/data/mockData';
-import { matchesSlug, getShareableProfileUrl } from '@/lib/profileSlug';
+import { getUserBySlug } from '@/lib/userProfile';
+import { getBadges } from '@/lib/badges';
+import { builtInBadges } from '@/lib/builtInBadges';
+import { Badge, User as UserType } from '@/lib/types';
+import { getShareableProfileUrl } from '@/lib/profileSlug';
 import { downloadBadgeAssertion, downloadBakedBadge, getLinkedInBadgeUrl, assertionUrl, getOgProxyUrl } from '@/lib/openBadges';
 import { toast } from 'sonner';
 import { Header } from '@/components/layout/Header';
@@ -44,34 +46,18 @@ export default function BadgePublic() {
     const load = async () => {
       setLoading(true);
       try {
-        // Resolve badge — check mockBadges first, then fall back to API
-        let foundBadge: Badge | null = mockBadges.find(b => b.id === badgeId) || null;
-
-        if (!foundBadge) {
-          // Dynamic badge — fetch from API
-          try {
-            const { getBadges } = await import('@/lib/badges');
-            const allBadges = await getBadges();
-            foundBadge = allBadges.find(b => b.id === badgeId) || null;
-          } catch {
-            // API unavailable — badge truly not found
-          }
-        }
-
+        const foundBadge = (await getBadges().catch(() => [])).find(b => b.id === badgeId)
+          ?? builtInBadges.find(b => b.id === badgeId);
         if (!foundBadge) { setLoading(false); return; }
         setBadge(foundBadge);
 
         // Resolve user from slug
         if (userSlug) {
-          const allUsers = await getAllUsers();
-          const matched = allUsers.find(u => matchesSlug(userSlug, u.name, u.id));
-          if (matched) {
-            const profile = await getUserProfile(matched.id);
-            setRecipient({
-              ...profile,
-              id: (profile as any).userId || profile.id || matched.id,
-            });
-          }
+          const member = await getUserBySlug(userSlug);
+          setRecipient(member);
+          // When they earned it is on their own copy of the badge.
+          const held = member?.badges?.find(b => b.id === badgeId);
+          if (held?.earnedDate) setBadge({ ...foundBadge, earnedDate: held.earnedDate });
         }
       } catch (err) {
         console.error('Failed to load badge page:', err);
@@ -278,7 +264,7 @@ export default function BadgePublic() {
                   <div className="flex flex-wrap items-center justify-center sm:justify-start gap-4 text-sm text-muted-foreground">
                     <span className="flex items-center gap-1.5">
                       <Calendar className="h-4 w-4 text-primary" />
-                      Issued {format(parseISO(badge.earnedDate), 'MMMM d, yyyy')}
+                      {badge.earnedDate ? `Issued ${format(parseISO(badge.earnedDate), 'MMMM d, yyyy')}` : 'Issue date not recorded'}
                     </span>
                     <span className="flex items-center gap-1.5">
                       <Building2 className="h-4 w-4 text-primary" />
@@ -334,7 +320,7 @@ export default function BadgePublic() {
               <h2 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide mb-3">
                 Earning Criteria
               </h2>
-              <p className="text-sm leading-relaxed">{badge.criteria.description}</p>
+              <p className="text-sm leading-relaxed">{badge.criteria?.description}</p>
 
               <Separator className="my-4" />
 
@@ -345,7 +331,7 @@ export default function BadgePublic() {
                 </div>
                 <div>
                   <p className="text-xs text-muted-foreground mb-0.5">Type</p>
-                  <p className="font-medium capitalize">{badge.criteria.type.replace(/_/g, ' ')}</p>
+                  <p className="font-medium capitalize">{badge.criteria?.type.replace(/_/g, ' ')}</p>
                 </div>
                 <div>
                   <p className="text-xs text-muted-foreground mb-0.5">Issuer</p>

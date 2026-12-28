@@ -115,6 +115,15 @@ const usersBySlug = (slug) => (stages.userIndexes()
   }).then((found) => Promise.all(found.map((u) => readUser(u.userId)))).then((users) => users.filter(Boolean))
   : scanAll(docClient, { TableName: USERS_TABLE }).then((users) => users.filter((u) => profileSlug(u.name, u.userId) === slug)));
 
+/**
+ * The only fields toLeaderboard reads. The history left out is most of each
+ * record, and receiving and unpacking it was most of the request's time.
+ */
+const LEADERBOARD_FIELDS = {
+  ProjectionExpression: 'userId, #name, avatar, points, badges, hideFromLeaderboard',
+  ExpressionAttributeNames: { '#name': 'name' }, // "name" is a DynamoDB reserved word
+};
+
 const leaderboardUsers = () => (stages.userIndexes()
   ? queryAll(docClient, {
     TableName: USERS_TABLE,
@@ -122,8 +131,9 @@ const leaderboardUsers = () => (stages.userIndexes()
     KeyConditionExpression: 'leaderboard = :all',
     ExpressionAttributeValues: { ':all': 'all' },
     ScanIndexForward: false,
+    ...LEADERBOARD_FIELDS,
   })
-  : scanAll(docClient, { TableName: USERS_TABLE }));
+  : scanAll(docClient, { TableName: USERS_TABLE, ...LEADERBOARD_FIELDS }));
 
 /**
  * GET /users                             everyone, without point and activity history

@@ -509,7 +509,8 @@ resource "aws_lambda_function" "users_crud" {
   publish          = true
   # Deleting an account visits every table, and carries on after the API stops
   # waiting at 29 seconds.
-  timeout     = 120
+  timeout = 120
+  # Some reads unpack the whole users table, and CPU share grows with memory.
   memory_size = 512
 
   environment {

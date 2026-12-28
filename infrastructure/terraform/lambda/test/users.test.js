@@ -15,6 +15,20 @@ for (const stage of ['dual', 'read-new', 'new']) {
     };
     const name = (s) => `[${stage}, indexes ${ready}] ${s}`;
 
+    test(name('the leaderboard reads only the fields it shows'), async () => {
+      const long = { pointActivities: [{ id: 'p1', points: 5 }], activities: [{ id: 'a1' }], leaderboard: 'all' };
+      const { w, call } = setUp(
+        member('ann', { ...long, points: 10, badges: [{ id: 'b1' }] }), member('bob', { ...long, points: 30 }),
+        member('cat', { ...long, points: 50, hideFromLeaderboard: true, leaderboard: undefined }));
+      const read = [];
+      const send = w.db.send.bind(w.db);
+      w.db.send = async (command) => { const out = await send(command); read.push(...(out.Items || [])); return out; };
+      const { users } = (await call('GET', '/users?view=leaderboard&limit=2')).json;
+      assert.deepEqual(users.map((u) => [u.userId, u.name, u.points, u.badgeCount, u.rank]), [['bob', 'Name bob', 30, 0, 1], ['ann', 'Name ann', 10, 1, 2]]);
+      assert.ok(read.length >= 2);
+      assert.ok(read.every((u) => !u.pointActivities && !u.activities && !u.email));
+    });
+
     test(name('sign up, sign up again, look up, and the leaderboard'), async () => {
       const { w, call } = setUp();
       const body = { userId: 'ann', email: 'fake@example.com', name: 'Ann Lee', points: 9999, role: 'admin', roles: [{ role: 'admin' }], badges: ['b'], meetupVerified: true };

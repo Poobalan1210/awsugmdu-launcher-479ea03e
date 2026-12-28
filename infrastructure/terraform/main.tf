@@ -634,7 +634,8 @@ resource "aws_lambda_function" "users_crud" {
   timeout          = 30
   # GET /users reads and serialises the whole users table. At the default
   # 128 MB it already peaked at 116 MB while reading only the first 1 MB page.
-  memory_size = 256
+  # Lambda's CPU share grows with memory, and unpacking the table needs it.
+  memory_size = 512
 
   environment {
     variables = {

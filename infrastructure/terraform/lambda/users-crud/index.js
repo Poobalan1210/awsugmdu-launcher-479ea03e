@@ -247,6 +247,15 @@ function toLeaderboard(users, limit) {
 }
 
 /**
+ * The only fields toLeaderboard reads. The history left out is most of each
+ * record, and receiving and unpacking it was most of the request's time.
+ */
+const LEADERBOARD_SCAN = {
+  ProjectionExpression: 'userId, #name, avatar, points, badges, hideFromLeaderboard',
+  ExpressionAttributeNames: { '#name': 'name' }, // "name" is a DynamoDB reserved word
+};
+
+/**
  * GET /users                             every field (contact details only for organisers)
  * GET /users?view=summary                the same without point and activity history
  * GET /users?view=leaderboard[&limit=N]  ranked, public leaderboard fields only
@@ -254,9 +263,9 @@ function toLeaderboard(users, limit) {
 async function getAllUsers(event) {
   try {
     const { view, limit } = event.queryStringParameters || {};
-    const items = await scanAll({ TableName: USERS_TABLE });
 
     if (view === 'leaderboard') {
+      const items = await scanAll({ TableName: USERS_TABLE, ...LEADERBOARD_SCAN });
       const users = toLeaderboard(items, Number.parseInt(limit, 10));
       return {
         statusCode: 200,
@@ -264,6 +273,8 @@ async function getAllUsers(event) {
         body: JSON.stringify({ users, count: users.length }),
       };
     }
+
+    const items = await scanAll({ TableName: USERS_TABLE });
 
     // Organisers keep the full records — the admin members tab, meetup
     // verification and hackathon judging all need contact details.

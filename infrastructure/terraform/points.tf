@@ -8,7 +8,7 @@ data "archive_file" "points_crud" {
 
 resource "aws_lambda_function" "points_crud" {
   filename         = data.archive_file.points_crud.output_path
-  function_name    = "awsug-points-crud"
+  function_name    = "${var.project_name}-points-crud"
   role             = aws_iam_role.lambda["points-crud"].arn
   handler          = "index.handler"
   source_code_hash = data.archive_file.points_crud.output_base64sha256
@@ -21,7 +21,7 @@ resource "aws_lambda_function" "points_crud" {
   }
 
   tags = {
-    Name = "awsug-points-crud"
+    Name = "${var.project_name}-points-crud"
   }
 
   depends_on = [aws_iam_role_policy.lambda]

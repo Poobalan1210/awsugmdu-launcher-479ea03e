@@ -28,6 +28,19 @@ async function backfillAndCheck(w, move, nothingToDo) {
   assert.equal(copy(w), after);
 }
 
+test('points: the report counts every member, and balances come from fresh reads', async () => {
+  const w = world();
+  w.db.seed(T.users, ...Array.from({ length: 12 }, (_, i) => member(`u${i}`, { points: 70, redeemablePoints: 70 })));
+  const send = w.db.send.bind(w.db);
+  w.db.send = async (command) => {
+    if (command.constructor.name === 'QueryCommand' && command.input.TableName === T.ledger) assert.equal(command.input.ConsistentRead, true);
+    await new Promise((resolve) => setTimeout(resolve, 1));
+    return send(command);
+  };
+  const report = await script(w).real.backfill.points();
+  assert.deepEqual(report, { members: 12, historyRows: 0, openingRows: 12 });
+});
+
 test('points: history copied, balances kept, and the site shows the same totals', async () => {
   const w = world();
   const pa = (id, points, extra = {}) => ({ id, points, reason: `for ${id}`, type: 'meetup', awardedAt: `2025-01-0${id}T00:00:00Z`, ...extra });

@@ -27,8 +27,24 @@ BACKEND="backend/$ENVIRONMENT.hcl"
 VARS="$ENVIRONMENT.tfvars"
 [ "$ENVIRONMENT" = production ] && VARS=terraform.tfvars
 
+# Each environment keeps its own Terraform folder, so staging can never be
+# pointed at production's state.
+[ "$ENVIRONMENT" = production ] || export TF_DATA_DIR=".terraform-$ENVIRONMENT"
+
 [ -f "$BACKEND" ] || { echo "✗ $BACKEND does not exist."; exit 1; }
 [ -f "$VARS" ] || { echo "✗ $VARS does not exist. Copy terraform.tfvars.example and fill it in."; exit 1; }
+# Staging shares production's AWS account, so the two may never share a name.
+if [ "$ENVIRONMENT" != production ] && ! grep -Eq "^project_name *= *\"awsug-$ENVIRONMENT\"" "$VARS"; then
+  echo "✗ $VARS must set project_name = \"awsug-$ENVIRONMENT\"."
+  exit 1
+fi
+# Terraform reads terraform.tfvars for every environment. Anything set there and
+# not here would hand production's tokens to this one.
+if [ "$ENVIRONMENT" != production ] && [ -f terraform.tfvars ]; then
+  for name in $(sed -nE 's/^([a-z_]+) *=.*/\1/p' terraform.tfvars); do
+    grep -Eq "^$name *=" "$VARS" || { echo "✗ $VARS must set $name too, or it gets production's value."; exit 1; }
+  done
+fi
 
 # The state used to be a file here. Starting on an empty S3 state instead would
 # plan to create everything a second time.

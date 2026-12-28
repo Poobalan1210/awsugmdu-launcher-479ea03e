@@ -173,7 +173,7 @@ async function saveWithPoints(docClient, items, award) {
 /** A member's ledger rows, newest first. */
 async function ledgerOf(docClient, userId) {
   const rows = await queryAll(docClient, {
-    TableName: LEDGER(), KeyConditionExpression: '#u = :u',
+    TableName: LEDGER(), KeyConditionExpression: '#u = :u', ConsistentRead: true,
     ExpressionAttributeNames: { '#u': 'userId' }, ExpressionAttributeValues: { ':u': userId },
   });
   return rows.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));

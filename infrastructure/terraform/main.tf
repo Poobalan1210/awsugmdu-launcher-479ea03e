@@ -61,6 +61,12 @@ variable "email_from" {
   default     = "info@awsugmdu.in"
 }
 
+variable "sign_up_email_from_ses" {
+  description = "Send sign-up codes from email_from, whose domain must be verified in SES. False uses Cognito's own sender (50 a day), enough for staging."
+  type        = bool
+  default     = true
+}
+
 variable "allowed_cors_origins" {
   description = "Allowed CORS origins for API and S3"
   type        = list(string)
@@ -2529,9 +2535,9 @@ resource "aws_cognito_user_pool" "user_pool" {
 
   # Email configuration
   email_configuration {
-    email_sending_account = "DEVELOPER"
-    source_arn            = "arn:aws:ses:${data.aws_region.current.name}:${data.aws_caller_identity.current.account_id}:identity/${split("@", var.email_from)[1]}"
-    from_email_address    = var.email_from
+    email_sending_account = var.sign_up_email_from_ses ? "DEVELOPER" : "COGNITO_DEFAULT"
+    source_arn            = var.sign_up_email_from_ses ? "arn:aws:ses:${data.aws_region.current.name}:${data.aws_caller_identity.current.account_id}:identity/${split("@", var.email_from)[1]}" : null
+    from_email_address    = var.sign_up_email_from_ses ? var.email_from : null
   }
 
   # Tags
@@ -2625,6 +2631,9 @@ resource "aws_cloudfront_distribution" "profile_photos" {
 resource "aws_s3_bucket_policy" "profile_photos_cloudfront" {
   bucket = aws_s3_bucket.profile_photos.id
 
+  # A new bucket refuses this policy until its own access settings are in place.
+  depends_on = [aws_s3_bucket_public_access_block.profile_photos]
+
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
@@ -2707,6 +2716,9 @@ resource "aws_cloudfront_distribution" "meetup_posters" {
 # Update S3 bucket policy to allow CloudFront
 resource "aws_s3_bucket_policy" "meetup_posters_cloudfront" {
   bucket = aws_s3_bucket.meetup_posters.id
+
+  # A new bucket refuses this policy until its own access settings are in place.
+  depends_on = [aws_s3_bucket_public_access_block.meetup_posters]
 
   policy = jsonencode({
     Version = "2012-10-17"

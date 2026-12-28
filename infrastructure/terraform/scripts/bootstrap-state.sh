@@ -15,6 +15,9 @@ cd "$(dirname "$0")/.."
 export AWS_PAGER=""
 ENVIRONMENT="${1:-production}"
 BACKEND="backend/$ENVIRONMENT.hcl"
+# Each environment keeps its own Terraform folder, so staging can never be
+# pointed at production's state.
+[ "$ENVIRONMENT" = production ] || export TF_DATA_DIR=".terraform-$ENVIRONMENT"
 [ -f "$BACKEND" ] || { echo "✗ $BACKEND does not exist."; exit 1; }
 setting() { sed -n "s/^$1 *= *\"\\(.*\\)\"/\\1/p" "$BACKEND"; }
 BUCKET="$(setting bucket)"; TABLE="$(setting dynamodb_table)"; REGION="$(setting region)"

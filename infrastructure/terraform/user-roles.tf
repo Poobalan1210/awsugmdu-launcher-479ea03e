@@ -8,7 +8,7 @@ data "archive_file" "user_roles_crud" {
 
 resource "aws_lambda_function" "user_roles_crud" {
   filename         = data.archive_file.user_roles_crud.output_path
-  function_name    = "awsug-user-roles-crud"
+  function_name    = "${var.project_name}-user-roles-crud"
   role             = aws_iam_role.lambda["user-roles-crud"].arn
   handler          = "index.handler"
   source_code_hash = data.archive_file.user_roles_crud.output_base64sha256
@@ -24,7 +24,7 @@ resource "aws_lambda_function" "user_roles_crud" {
   }
 
   tags = {
-    Name = "awsug-user-roles-crud"
+    Name = "${var.project_name}-user-roles-crud"
   }
 
   depends_on = [aws_iam_role_policy.lambda]

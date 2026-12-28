@@ -11,7 +11,7 @@
 # next deploy, so revert or fix the code before deploying again. After a data
 # move has reached "new", do not go back to a version from before it.
 #
-# --prefix changes which project (default awsug); set AWS_PROFILE and
+# --prefix awsug-staging works on staging (default awsug, production); set AWS_PROFILE and
 # AWS_REGION as usual.
 # ─────────────────────────────────────────────────────────────────────────────
 set -euo pipefail
@@ -34,8 +34,11 @@ move() {
   echo "  $1: version $2 → $3"
   aws lambda update-alias --function-name "$1" --name live --function-version "$3" >/dev/null
 }
+# Production and staging share an account, and two functions end in the
+# environment's name instead of starting with the project's.
+case "$PREFIX" in *-staging) STAGE=staging; OTHER="none-" ;; *) STAGE=dev; OTHER="$PREFIX-staging-" ;; esac
 functions() {
-  aws lambda list-functions --query "Functions[?starts_with(FunctionName, '$PREFIX-') || starts_with(FunctionName, 'AchievementsCRUD_') || starts_with(FunctionName, 'AWSEventsCRUD_')].FunctionName" --output text | tr '\t' '\n' | sort
+  aws lambda list-functions --query "Functions[?(starts_with(FunctionName, '$PREFIX-') && !starts_with(FunctionName, '$OTHER')) || FunctionName == 'AchievementsCRUD_$STAGE' || FunctionName == 'AWSEventsCRUD_$STAGE'].FunctionName" --output text | tr '\t' '\n' | sort
 }
 
 if [ -n "$NAME" ]; then

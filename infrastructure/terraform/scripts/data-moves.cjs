@@ -94,7 +94,7 @@ function moves(docClient, { apply = false } = {}) {
       }
       // Where the history does not add up to the balance, the balance is right:
       // an opening row makes up the difference.
-      report.openingRows += await settle(async () => {
+      const openingRows = await settle(async () => {
         const fresh = await read(env.USERS_TABLE_NAME, { userId });
         if (!fresh) return [];
         const rows = await ledgerOf(docClient, userId);
@@ -112,6 +112,7 @@ function moves(docClient, { apply = false } = {}) {
           unchanged(env.USERS_TABLE_NAME, { userId }, fresh, ['points', 'redeemablePoints']),
         ];
       }) > 0 ? 1 : 0;
+      report.openingRows += openingRows;
     });
     return report;
   }
@@ -187,7 +188,7 @@ function moves(docClient, { apply = false } = {}) {
         if (written === 0 || !apply) break;
       }
       // The count limits sign-ups once the list is no longer kept.
-      report.countsCorrected += await settle(async () => {
+      const countsCorrected = await settle(async () => {
         const state = await eventState(event);
         if (!state) return [];
         const { def, parent, holder, at, wanted } = state;
@@ -201,6 +202,7 @@ function moves(docClient, { apply = false } = {}) {
           ExpressionAttributeValues: { ':n': wanted.length, ...(was === undefined ? {} : { ':l': was }), ...(sessionId ? { ':sid': sessionId } : {}) },
         } }];
       });
+      report.countsCorrected += countsCorrected;
     });
     return report;
   }
@@ -311,7 +313,7 @@ function moves(docClient, { apply = false } = {}) {
     const report = { members: 0, changed: 0 };
     await mapLimit(await scanAll(docClient, { TableName: env.USERS_TABLE_NAME }), 5, async ({ userId }) => {
       report.members += 1;
-      report.changed += (await settle(async () => {
+      const changed = (await settle(async () => {
         const user = await read(env.USERS_TABLE_NAME, { userId });
         const wrong = user ? wrongFields(user) : [];
         if (user && typeof user.points !== 'number') wrong.push(['points', baseOf(user)]);
@@ -328,6 +330,7 @@ function moves(docClient, { apply = false } = {}) {
           ExpressionAttributeValues: { ...Object.fromEntries(sets.map(([k, v]) => [`:${k}`, v])), ...check.ExpressionAttributeValues },
         } }];
       })) > 0 ? 1 : 0;
+      report.changed += changed;
     });
     return report;
   }

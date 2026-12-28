@@ -1,10 +1,22 @@
 # For ./deploy.sh --env staging. See backend/staging.hcl.example.
-environment  = "staging" # also the end of the API's address
-app_url      = "https://staging.example.com"
-email_from   = "test@example.com" # on a domain verified in SES in that account
+project_name = "awsug-staging" # keeps every name apart from production's
+environment  = "staging"       # also the end of the API's address
+app_url      = "http://localhost:8080"
+email_from   = "info@example.com"
 admin_emails = "you@example.com"
 
-allowed_cors_origins = ["http://localhost:8080", "https://staging.example.com"]
+# Cognito sends the sign-up codes, so production's email quota is not used.
+sign_up_email_from_ses = false
+
+allowed_cors_origins = ["http://localhost:8080"]
 
 # No AI digest agents in staging.
 agent_runtime_arns = []
+
+# Terraform always reads terraform.tfvars too, so production's tokens and
+# settings have to be cleared here. deploy.sh checks that none is missed.
+github_token            = ""
+reminder_signing_secret = ""
+campaign_reminder_mode  = "dry-run"
+kit_github_token        = ""
+decider_platform_token  = ""

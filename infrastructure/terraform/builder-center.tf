@@ -119,7 +119,7 @@ locals {
 # LAMBDA: the weekly sync
 # Same code as the API, run by EventBridge with { task = "sync" }. Its own
 # function so it can run for 15 minutes while API requests keep a short
-# timeout. Reading the whole feed takes about 16 minutes, so a run that is
+# timeout. Reading the whole feed takes about 45 minutes, so a run that is
 # about to time out saves its place and starts a fresh run of itself.
 # ------------------------------------------
 resource "aws_lambda_function" "builder_center_sync" {

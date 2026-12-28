@@ -72,3 +72,36 @@ test('an avatar link cannot be used to delete someone else\'s file', async () =>
     assert.deepEqual(w.sent.filter((s) => s.kind === 'DeleteObject' && !s.input.Key.startsWith('submissions/ann/')), [], avatar);
   }
 });
+
+test('an open tab of a deleted member cannot change anything, but others can', async () => {
+  const { w, call } = setUp();
+  assert.equal((await call('DELETE', '/users/ann', { as: 'ann', params })).status, 200);
+  assert.equal((await call('POST', '/users', { as: 'ann', body: { userId: 'ann', name: 'Ann', email: 'ann@example.com' } })).status, 401);
+  assert.equal(w.db.item(T.users, 'ann'), undefined);
+  const circles = w.load('circles-crud');
+  assert.equal((await circles('POST', '/circles/c1/join', { as: 'ann', params: { id: 'c1' } })).status, 401);
+  assert.ok(!w.db.item(T.circles, 'c1').members.includes('ann'));
+  assert.equal((await circles('POST', '/circles/c1/join', { as: 'org', params: { id: 'c1' } })).status, 200);
+});
+
+test('changes are refused from the start of a deletion, allowed again if it fails, and it can be finished', async () => {
+  const { w } = setUp();
+  const circles = w.load('circles-crud');
+  const join = () => circles('POST', '/circles/c2/join', { as: 'ann', params: { id: 'c2' } });
+  w.db.seed(T.circles, { id: 'c2', members: [], owners: [] });
+  w.db.seed(T.deletions, { userId: 'ann', status: 'running' });
+  assert.equal((await join()).status, 401);
+  w.db.seed(T.deletions, { userId: 'ann', status: 'failed' });
+  assert.equal((await join()).status, 200);
+  w.db.seed(T.deletions, { userId: 'ann', status: 'running' });
+  assert.equal((await w.load('users-crud')('DELETE', '/users/ann', { as: 'ann', params })).status, 200);
+  assert.equal(w.db.item(T.deletions, 'ann').status, 'done');
+});
+
+test('a problem reading the deletion records does not stop members', async () => {
+  const { w } = setUp();
+  const circles = w.load('circles-crud');
+  const send = w.db.send.bind(w.db);
+  w.db.send = (c) => (c.input.TableName === T.deletions ? Promise.reject(new Error('down')) : send(c));
+  assert.equal((await circles('POST', '/circles/c1/join', { as: 'org', params: { id: 'c1' } })).status, 200);
+});

@@ -61,7 +61,7 @@
  *    get articles added by the sync while claims are open.
  *
  * 6. The feed is sorted by a trending score, not by date, so the sync reads
- *    all of it every week (about 430 pages) instead of only the newest. It
+ *    all of it every week (about 2,500 pages) instead of only the newest. It
  *    takes longer than one Lambda run, so it saves its place and continues
  *    in a fresh run. A lease on the sync state stops two runs overlapping.
  */
@@ -162,7 +162,7 @@ const WRITE_CONCURRENCY = 10;
 const FEED_PAGE_PAUSE_MS = 250;
 const RUN_RESERVE_MS = 60 * 1000;
 const LEASE_MS = 16 * 60 * 1000;
-const MAX_FEED_PAGES = 2000;
+const MAX_FEED_PAGES = 10000;
 
 // ── HTTP helpers ──────────────────────────────────────────────────
 function corsHeaders() {
@@ -1708,7 +1708,7 @@ async function runSync(event, context) {
   } catch (err) {
     console.error('sync failed', err);
     await saveSyncState({ ...state, status: 'failed', finishedAt: nowIso(), error: String(err.message || err).slice(0, 500) });
-    return { failed: true, error: err.message };
+    throw err; // counts as a failed run, which sets off the alarm; it is not retried
   }
 }
 

@@ -117,6 +117,8 @@ locals {
         COGNITO_USER_POOL_ID = aws_cognito_user_pool.user_pool.id
         COGNITO_CLIENT_ID    = aws_cognito_user_pool_client.web_client.id
         ADMIN_EMAILS         = var.admin_emails
+        # Changes from a deleted account are refused (lambda/shared/access.js).
+        ACCOUNT_DELETIONS_TABLE_NAME = aws_dynamodb_table.account_deletions.name
       },
       local.data_move_env,
       { for key, _ in access.tables : local.tables[key].env => local.tables[key].table.name },
@@ -161,6 +163,11 @@ resource "aws_iam_role_policy" "lambda" {
           Effect   = "Allow"
           Action   = local.read_actions
           Resource = flatten([for key, _ in each.value.tables : [local.tables[key].table.arn, "${local.tables[key].table.arn}/index/*"]])
+        },
+        {
+          Effect   = "Allow"
+          Action   = "dynamodb:GetItem"
+          Resource = aws_dynamodb_table.account_deletions.arn
         },
       ],
       contains(values(each.value.tables), "write") ? [{

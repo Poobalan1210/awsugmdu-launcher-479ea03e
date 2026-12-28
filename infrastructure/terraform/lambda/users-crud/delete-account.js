@@ -4,6 +4,10 @@
 // steps failed. The login and profile go last, and only once every other step
 // has worked, so a member can always sign in and try again. The record keeps
 // no personal details: only the id, and files we could not prove were theirs.
+//
+// The record is written first, as "running". From then on shared/access.js
+// refuses changes from the member's open tabs, whose sign-in outlives the
+// login by up to an hour. If a step fails, they can use their account again.
 const { DeleteCommand, UpdateCommand, PutCommand, GetCommand } = require('@aws-sdk/lib-dynamodb');
 const { CognitoIdentityProviderClient, AdminDeleteUserCommand } = require('@aws-sdk/client-cognito-identity-provider');
 const { S3Client, DeleteObjectCommand } = require('@aws-sdk/client-s3');
@@ -244,6 +248,15 @@ async function deleteAccount(docClient, userId, requestedBy) {
     },
   };
 
+  const record = (status, details) => docClient.send(new PutCommand({
+    TableName: env.ACCOUNT_DELETIONS_TABLE_NAME,
+    Item: {
+      userId, status, ...details,
+      requestedBy: requestedBy === userId ? 'member' : requestedBy, updatedAt: new Date().toISOString(),
+    },
+  }));
+  await record('running', { failed: [], filesLeft: [] });
+
   const failed = [];
   const run = async (name, step) => {
     try { await step(); } catch (error) {
@@ -284,13 +297,7 @@ async function deleteAccount(docClient, userId, requestedBy) {
   }
   if (failed.length === 0) await run('profile', () => remove(env.USERS_TABLE_NAME, { userId }));
 
-  await docClient.send(new PutCommand({
-    TableName: env.ACCOUNT_DELETIONS_TABLE_NAME,
-    Item: {
-      userId, status: failed.length > 0 ? 'failed' : 'done', failed, filesLeft,
-      requestedBy: requestedBy === userId ? 'member' : requestedBy, updatedAt: new Date().toISOString(),
-    },
-  }));
+  await record(failed.length > 0 ? 'failed' : 'done', { failed, filesLeft });
   return { failed, filesLeft };
 }
 

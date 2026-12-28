@@ -335,11 +335,39 @@ function safeDecode(part) {
   try { return decodeURIComponent(part); } catch { return part; }
 }
 
+/**
+ * Has the caller's account been deleted, or is it being deleted? Their sign-in
+ * stays valid for up to an hour, and could otherwise put them back on lists
+ * they were just removed from. If the record can't be read the request goes
+ * on: a problem with this one table should not stop everyone.
+ */
+async function accountDeleted(event) {
+  const TableName = process.env.ACCOUNT_DELETIONS_TABLE_NAME;
+  if (!TableName) return false;
+  try {
+    // Required lazily, as in verify-auth.js.
+    const { DynamoDBClient } = require('@aws-sdk/client-dynamodb');
+    const { DynamoDBDocumentClient, GetCommand } = require('@aws-sdk/lib-dynamodb');
+    accountDeleted.docClient ||= DynamoDBDocumentClient.from(new DynamoDBClient({}));
+    const { Item } = await accountDeleted.docClient.send(new GetCommand({
+      TableName, Key: { userId: callerId(event) }, ConsistentRead: true,
+    }));
+    return ['running', 'done'].includes(Item?.status);
+  } catch (error) {
+    console.error('access: account deletion lookup failed', error);
+    return false;
+  }
+}
+
 /** null when the caller may continue, or the response refusing them. */
 async function check(lambda, event) {
   const rule = findRule(lambda, event.httpMethod, pathOf(event));
   if (!rule) return refuse(404, 'Not found');
   event.route = rule.route;
+  // Deleting again stays possible, to finish a deletion that was cut short.
+  if (callerId(event) && event.httpMethod !== 'GET' && rule.route !== 'DELETE /users/{userId}' && await accountDeleted(event)) {
+    return refuse(401, 'This account has been deleted.');
+  }
   if (rule.level === PUBLIC || rule.level === EXTERNAL) return null;
   if (!callerId(event)) return refuse(401, 'Please sign in again.');
   if (rule.level === MEMBER) return null;

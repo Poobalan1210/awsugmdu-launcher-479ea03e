@@ -5,6 +5,22 @@ const API_ENDPOINT = import.meta.env.VITE_API_ENDPOINT;
 const REMEMBER_FOR = 60_000;
 const remembered = new Map<string, { until: number; answer: Promise<unknown> }>();
 
+const CHANGED_AT = 'awsug-changed-at';
+
+/** Whether this visitor saved something in the last while, even before a reload. */
+export function changedWithin(ms: number): boolean {
+  try {
+    return Date.now() - Number(sessionStorage.getItem(CHANGED_AT)) < ms;
+  } catch {
+    return true; // can't tell, so assume so
+  }
+}
+
+function forgetLists() {
+  remembered.clear();
+  try { sessionStorage.setItem(CHANGED_AT, String(Date.now())); } catch { /* storage is off */ }
+}
+
 /**
  * Read a whole list. Asking again within a minute, or while the first request
  * is still running, gets the same answer: the admin tabs share the members,
@@ -51,7 +67,7 @@ export async function callApi<T = any>(
     const isRead = !options.method || options.method === 'GET';
     // Before, so a list asked for from now on isn't answered from memory, and
     // after, in case one was read while the change was being saved.
-    if (!isRead) remembered.clear();
+    if (!isRead) forgetLists();
     const response = await fetch(url, {
       ...options,
       headers: {
@@ -61,7 +77,7 @@ export async function callApi<T = any>(
         ...(token && { Authorization: `Bearer ${token}` }),
         ...options.headers,
       },
-    }).finally(() => { if (!isRead) remembered.clear(); });
+    }).finally(() => { if (!isRead) forgetLists(); });
 
     if (!response.ok) {
       let errorMessage = `HTTP ${response.status}: ${response.statusText}`;

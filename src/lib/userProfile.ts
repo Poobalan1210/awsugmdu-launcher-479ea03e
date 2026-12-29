@@ -1,4 +1,4 @@
-import { callApi, readList } from './api';
+import { callApi, changedWithin, readList } from './api';
 import { User } from '@/lib/types';
 import { isOrganiserEmail } from './adminUtils';
 import { matchesSlug } from './profileSlug';
@@ -129,11 +129,32 @@ export interface LeaderboardEntry {
   rank: number;
 }
 
+type LeaderboardResponse = { users?: (User & { userId?: string; badgeCount?: number })[] };
+
+/**
+ * The copy of the leaderboard kept near visitors (api/leaderboard.js), or null
+ * to ask the API instead. The copy can be 11 minutes old, so someone who just
+ * changed something, such as hiding themselves, isn't shown it.
+ */
+async function nearbyLeaderboard(limit?: number): Promise<LeaderboardResponse | null> {
+  if (!import.meta.env.PROD || (limit && limit !== 10) || changedWithin(12 * 60_000)) return null;
+  const timeout = new AbortController();
+  const timer = setTimeout(() => timeout.abort(), 4000);
+  try {
+    const response = await fetch(`/api/leaderboard${limit ? `?limit=${limit}` : ''}`, { signal: timeout.signal });
+    const body = response.ok ? await response.json() : null;
+    return Array.isArray(body?.users) ? body : null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** Members by points, highest first, without anyone hidden from the leaderboard. */
 export async function getLeaderboard(limit?: number): Promise<LeaderboardEntry[]> {
-  const response = await callApi<{ users?: (User & { userId?: string; badgeCount?: number })[] }>(
-    `/users?view=leaderboard${limit ? `&limit=${limit}` : ''}`,
-  );
+  const response = await nearbyLeaderboard(limit)
+    ?? await callApi<LeaderboardResponse>(`/users?view=leaderboard${limit ? `&limit=${limit}` : ''}`);
   // Sorted and ranked again here: an API without this view returns every
   // member, unsorted and with hidden members included.
   return (response.users ?? [])

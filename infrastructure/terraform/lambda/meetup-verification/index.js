@@ -1,5 +1,6 @@
 const { withAccess } = require('./shared/access');
 const { isMembershipUrl } = require('./shared/people');
+const { safeMessage } = require('./shared/errors');
 
 const handleRequest = async (event) => {
   console.log('Request:', event.httpMethod || event.triggerSource);
@@ -62,7 +63,7 @@ const handleRequest = async (event) => {
       body: JSON.stringify({
         isMember: false,
         isPending: false,
-        error: error.message,
+        error: safeMessage(error),
       }),
     };
   }

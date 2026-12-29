@@ -24,7 +24,6 @@ const {
   DynamoDBDocumentClient,
   GetCommand,
   PutCommand,
-  ScanCommand,
   DeleteCommand,
   UpdateCommand,
 } = require('@aws-sdk/lib-dynamodb');
@@ -34,6 +33,8 @@ const { withAccess } = require('./shared/access');
 const { callerId, callerIsAdmin } = require('./shared/verify-auth');
 const { renderBadgeSvg, bakeSvg } = require('./render/badge-template');
 const { sendEmail, renderEmail } = require('./shared/email');
+const { safeMessage } = require('./shared/errors');
+const { scanAll } = require('./shared/db');
 
 const client = new DynamoDBClient({ region: process.env.AWS_REGION || 'ap-south-1' });
 const db = DynamoDBDocumentClient.from(client);
@@ -557,7 +558,7 @@ const handleRequest = async (event) => {
       const result = await verifyAssertion(url);
       return json(200, result);
     } catch (e) {
-      return json(500, { error: 'Verification failed', detail: e.message });
+      return json(500, { error: 'Verification failed', detail: safeMessage(e) });
     }
   }
 
@@ -572,8 +573,7 @@ const handleRequest = async (event) => {
   // GET /badges — list all badges (hardcoded + custom from DB)
   if (method === 'GET' && path === '/badges') {
     try {
-      const result = await db.send(new ScanCommand({ TableName: BADGES_TABLE }));
-      const dbBadges = result.Items || [];
+      const dbBadges = await scanAll(db, { TableName: BADGES_TABLE });
       // Merge: hardcoded first (as base), then DB badges override/extend
       const hardcoded = Object.values(BADGE_DEFINITIONS).map(def => ({
         id: def.id, name: def.name, description: def.description,

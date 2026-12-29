@@ -5,6 +5,7 @@ const { callerId, callerIsAdmin, callerIsTeam, reviewPointsProblem } = require('
 const { scanAll, queryAll } = require('./shared/db');
 const { authorOf } = require('./shared/people');
 const { saveWithPoints, changePoints } = require('./shared/points');
+const { safeMessage } = require('./shared/errors');
 
 const client = new DynamoDBClient({ region: process.env.AWS_REGION });
 const docClient = DynamoDBDocumentClient.from(client);
@@ -135,7 +136,7 @@ const handleRequest = async (event) => {
     console.error('Error:', error);
     return createResponse(500, {
       error: 'Internal server error',
-      message: error.message
+      message: safeMessage(error)
     });
   }
 };

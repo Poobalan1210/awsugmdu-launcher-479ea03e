@@ -6,6 +6,7 @@ const { scanAll, queryAll } = require('./shared/db');
 const { thread, countOf } = require('./shared/threads');
 const { register, unregister, withPeople, withPeopleAll, removeEvent } = require('./shared/registrations');
 const { authorOf } = require('./shared/people');
+const { safeMessage } = require('./shared/errors');
 
 const client = new DynamoDBClient({ region: process.env.AWS_REGION });
 const docClient = DynamoDBDocumentClient.from(client);
@@ -40,7 +41,7 @@ const AGENT_FREQUENCIES = ['hourly', 'daily', 'weekly'];
 function sanitizeAgentConfig(input, previous) {
   const prev = previous || {};
   const type = AGENT_TYPES.includes(input.type) ? input.type : prev.type;
-  if (!type) throw new Error('Invalid agentConfig: unknown agent type');
+  if (!type) throw Object.assign(new Error('Invalid agentConfig: unknown agent type'), { expose: true });
 
   const frequency = AGENT_FREQUENCIES.includes(input.frequency)
     ? input.frequency
@@ -128,7 +129,7 @@ const handleRequest = async (event) => {
   } catch (error) {
     if (error.statusCode) return createResponse(error.statusCode, { error: error.message });
     console.error('Error:', error);
-    return createResponse(500, { error: 'Internal server error', message: error.message });
+    return createResponse(500, { error: 'Internal server error', message: safeMessage(error) });
   }
 };
 

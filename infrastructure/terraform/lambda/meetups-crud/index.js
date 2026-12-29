@@ -1,5 +1,5 @@
 const { DynamoDBClient } = require('@aws-sdk/client-dynamodb');
-const { DynamoDBDocumentClient, PutCommand, GetCommand, UpdateCommand, QueryCommand, DeleteCommand } = require('@aws-sdk/lib-dynamodb');
+const { DynamoDBDocumentClient, PutCommand, GetCommand, UpdateCommand, DeleteCommand } = require('@aws-sdk/lib-dynamodb');
 const crypto = require('crypto');
 const { sendEmail, renderEmail, APP_URL } = require('./shared/email');
 const { withAccess } = require('./shared/access');
@@ -9,6 +9,7 @@ const { register, withPeople, withPeopleAll, removeEvent } = require('./shared/r
 const { changePoints } = require('./shared/points');
 const { cleanSocialPlan } = require('./social-plan');
 const { syncFromMeetup } = require('./meetup-sync');
+const { safeMessage } = require('./shared/errors');
 
 const client = new DynamoDBClient({ region: process.env.AWS_REGION });
 const docClient = DynamoDBDocumentClient.from(client, {
@@ -160,7 +161,7 @@ const handleRequest = async (event) => {
     console.error('Error:', error);
     return createResponse(500, {
       error: 'Internal server error',
-      message: error.message
+      message: safeMessage(error)
     });
   }
 };
@@ -1474,7 +1475,7 @@ async function submitFeedback(meetupId, event) {
 
   // Reject duplicate submissions for the same user/meetup
   try {
-    const existing = await docClient.send(new QueryCommand({
+    const existing = await queryAll(docClient, {
       TableName: FEEDBACK_TABLE,
       IndexName: 'meetupId-index',
       KeyConditionExpression: 'meetupId = :m',
@@ -1483,12 +1484,12 @@ async function submitFeedback(meetupId, event) {
         ':m': meetupId,
         ':u': userId
       }
-    }));
+    });
 
-    if (existing.Items && existing.Items.length > 0) {
+    if (existing.length > 0) {
       return createResponse(409, {
         error: 'You have already submitted feedback for this meetup',
-        feedback: existing.Items[0]
+        feedback: existing[0]
       });
     }
   } catch (queryError) {
@@ -1607,7 +1608,7 @@ async function getMyFeedback(meetupId, event) {
   const userId = callerId(event);
 
   try {
-    const result = await docClient.send(new QueryCommand({
+    const found = await queryAll(docClient, {
       TableName: FEEDBACK_TABLE,
       IndexName: 'meetupId-index',
       KeyConditionExpression: 'meetupId = :m',
@@ -1616,10 +1617,10 @@ async function getMyFeedback(meetupId, event) {
         ':m': meetupId,
         ':u': userId
       }
-    }));
+    });
 
     return createResponse(200, {
-      feedback: (result.Items && result.Items[0]) || null
+      feedback: found[0] || null
     });
   } catch (e) {
     console.error('Error fetching my feedback:', e);
@@ -1630,16 +1631,16 @@ async function getMyFeedback(meetupId, event) {
 // GET /meetups/{id}/feedback - admin only
 async function listFeedback(meetupId, event) {
   try {
-    const result = await docClient.send(new QueryCommand({
+    const found = await queryAll(docClient, {
       TableName: FEEDBACK_TABLE,
       IndexName: 'meetupId-index',
       KeyConditionExpression: 'meetupId = :m',
       ExpressionAttributeValues: {
         ':m': meetupId
       }
-    }));
+    });
 
-    const items = (result.Items || []).slice().sort((a, b) => {
+    const items = found.sort((a, b) => {
       const ta = a.submittedAt || '';
       const tb = b.submittedAt || '';
       return tb.localeCompare(ta);

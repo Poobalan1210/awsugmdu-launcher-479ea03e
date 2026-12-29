@@ -2,13 +2,14 @@ const { DynamoDBClient } = require('@aws-sdk/client-dynamodb');
 const {
   DynamoDBDocumentClient,
   PutCommand,
-  ScanCommand,
   UpdateCommand,
   DeleteCommand,
 } = require('@aws-sdk/lib-dynamodb');
 const { randomUUID } = require('crypto');
 const { withAccess } = require('./shared/access');
 const { callerIsAdmin } = require('./shared/verify-auth');
+const { safeMessage } = require('./shared/errors');
+const { scanAll } = require('./shared/db');
 
 const client = new DynamoDBClient({});
 const docClient = DynamoDBDocumentClient.from(client);
@@ -43,9 +44,9 @@ const handleRequest = async (event) => {
     // /achievements
     if (resource === '/achievements') {
       if (method === 'GET') {
-        const result = await docClient.send(new ScanCommand({ TableName: TABLE }));
+        const found = await scanAll(docClient, { TableName: TABLE });
         // Newest added shows first.
-        const items = (result.Items || []).sort((a, b) =>
+        const items = found.sort((a, b) =>
           (b.createdAt || '').localeCompare(a.createdAt || '')
         );
         return { statusCode: 200, headers, body: JSON.stringify(items) };
@@ -115,7 +116,7 @@ const handleRequest = async (event) => {
     return {
       statusCode: 500,
       headers,
-      body: JSON.stringify({ message: 'Internal server error', error: error.message }),
+      body: JSON.stringify({ message: 'Internal server error', error: safeMessage(error) }),
     };
   }
 };

@@ -11,6 +11,7 @@ const { DynamoDBClient } = require('@aws-sdk/client-dynamodb');
 const { DynamoDBDocumentClient, PutCommand, GetCommand, UpdateCommand, DeleteCommand } = require('@aws-sdk/lib-dynamodb');
 const { scanAll, transact, cancelCodes } = require('./db');
 const { authorOf } = require('./people');
+const { safeMessage } = require('./errors');
 const { callerId, callerIsTeam, reviewPointsProblem } = require('./verify-auth');
 
 const headers = {
@@ -78,7 +79,7 @@ function groupApi(TABLE, names) {
         { condition: group[field] ? `${field} = :was` : `attribute_not_exists(${field})` });
       if (group2) return saved(group2);
     }
-    throw new Error('Too many changes at once. Please try again.');
+    throw Object.assign(new Error('Too many changes at once. Please try again.'), { expose: true });
   }
 
   // ── Groups ──────────────────────────────────────────────────────
@@ -394,7 +395,7 @@ function groupApi(TABLE, names) {
       return respond(404, { error: 'Not found' });
     } catch (error) {
       console.error('Error:', error);
-      return respond(500, { error: error.message || 'Internal server error' });
+      return respond(500, { error: safeMessage(error) });
     }
   };
 }

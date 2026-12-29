@@ -1,7 +1,9 @@
 const { DynamoDBClient } = require('@aws-sdk/client-dynamodb');
-const { DynamoDBDocumentClient, PutCommand, GetCommand, UpdateCommand, QueryCommand, DeleteCommand } = require('@aws-sdk/lib-dynamodb');
+const { DynamoDBDocumentClient, PutCommand, GetCommand, UpdateCommand, DeleteCommand } = require('@aws-sdk/lib-dynamodb');
 const { withAccess } = require('./shared/access');
 const { callerId, callerIsAdmin } = require('./shared/verify-auth');
+const { safeMessage } = require('./shared/errors');
+const { queryAll } = require('./shared/db');
 
 const client = new DynamoDBClient({ region: process.env.AWS_REGION });
 const docClient = DynamoDBDocumentClient.from(client);
@@ -106,7 +108,7 @@ const handleRequest = async (event) => {
     console.error('Error:', error);
     return createResponse(500, { 
       error: 'Internal server error',
-      message: error.message 
+      message: safeMessage(error) 
     });
   }
 };
@@ -126,7 +128,7 @@ async function listDiscussions(event) {
   }
   
   // Query by sprintId using GSI
-  const result = await docClient.send(new QueryCommand({
+  const discussions = await queryAll(docClient, {
     TableName: DISCUSSIONS_TABLE,
     IndexName: 'sprintId-index',
     KeyConditionExpression: 'sprintId = :sprintId',
@@ -134,9 +136,7 @@ async function listDiscussions(event) {
       ':sprintId': sprintId
     },
     ScanIndexForward: false // Sort by newest first
-  }));
-  
-  const discussions = result.Items || [];
+  });
   
   return createResponse(200, { discussions });
 }

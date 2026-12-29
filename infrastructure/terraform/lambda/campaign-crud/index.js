@@ -45,6 +45,7 @@ const { validateCheckout } = require('./shared/checkout');
 const { withAccess } = require('./shared/access');
 const { callerId, callerIsAdmin } = require('./shared/verify-auth');
 const { pointsItems } = require('./shared/points');
+const { safeMessage } = require('./shared/errors');
 
 const client = new DynamoDBClient({});
 const docClient = DynamoDBDocumentClient.from(client);
@@ -3584,7 +3585,7 @@ const handleRequest = async (event) => {
     return res(404, { error: 'Not found', path, method });
   } catch (error) {
     console.error('campaign error:', error);
-    return res(500, { error: 'Internal server error', message: error.message });
+    return res(500, { error: 'Internal server error', message: safeMessage(error) });
   }
 };
 

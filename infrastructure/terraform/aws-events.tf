@@ -39,6 +39,10 @@ resource "aws_dynamodb_table" "aws_event_submissions" {
     name = "status"
     type = "S"
   }
+  attribute {
+    name = "userId"
+    type = "S"
+  }
 
   global_secondary_index {
     name            = "EventIdIndex"
@@ -49,6 +53,13 @@ resource "aws_dynamodb_table" "aws_event_submissions" {
   global_secondary_index {
     name            = "StatusIndex"
     hash_key        = "status"
+    projection_type = "ALL"
+  }
+
+  # A member's own proofs.
+  global_secondary_index {
+    name            = "UserIdIndex"
+    hash_key        = "userId"
     projection_type = "ALL"
   }
 
@@ -218,6 +229,28 @@ resource "aws_api_gateway_method" "aws_events_submissions_pending_options" {
   authorization = "NONE"
 }
 
+# /aws-events/submissions/mine
+resource "aws_api_gateway_resource" "aws_events_submissions_mine" {
+  rest_api_id = aws_api_gateway_rest_api.api.id
+  parent_id   = aws_api_gateway_resource.aws_events_submissions_root.id
+  path_part   = "mine"
+}
+
+resource "aws_api_gateway_method" "aws_events_submissions_mine_get" {
+  rest_api_id   = aws_api_gateway_rest_api.api.id
+  resource_id   = aws_api_gateway_resource.aws_events_submissions_mine.id
+  http_method   = "GET"
+  authorization = "NONE"
+}
+
+# CORS for /aws-events/submissions/mine
+resource "aws_api_gateway_method" "aws_events_submissions_mine_options" {
+  rest_api_id   = aws_api_gateway_rest_api.api.id
+  resource_id   = aws_api_gateway_resource.aws_events_submissions_mine.id
+  http_method   = "OPTIONS"
+  authorization = "NONE"
+}
+
 # /aws-events/submissions/{id}
 resource "aws_api_gateway_resource" "aws_events_submissions_id" {
   rest_api_id = aws_api_gateway_rest_api.api.id
@@ -285,6 +318,11 @@ locals {
     {
       resource_id = aws_api_gateway_resource.aws_events_submissions_review.id
       http_method = aws_api_gateway_method.aws_events_submissions_review_post.http_method
+    },
+    # Last, because these are numbered: anywhere else would renumber the rest.
+    {
+      resource_id = aws_api_gateway_resource.aws_events_submissions_mine.id
+      http_method = aws_api_gateway_method.aws_events_submissions_mine_get.http_method
     }
   ]
 
@@ -308,6 +346,10 @@ locals {
     {
       resource_id = aws_api_gateway_resource.aws_events_submissions_review.id
       http_method = aws_api_gateway_method.aws_events_submissions_review_options.http_method
+    },
+    {
+      resource_id = aws_api_gateway_resource.aws_events_submissions_mine.id
+      http_method = aws_api_gateway_method.aws_events_submissions_mine_options.http_method
     }
   ]
 }

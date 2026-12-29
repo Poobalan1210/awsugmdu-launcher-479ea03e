@@ -54,6 +54,7 @@ const POLICY = {
     'PUT /aws-events/{id}': ORGANISER,
     'DELETE /aws-events/{id}': ORGANISER,
     'GET /aws-events/submissions/pending': TEAM,
+    'GET /aws-events/submissions/mine': MEMBER,
     'GET /aws-events/{id}/submissions': TEAM,
     'POST /aws-events/{id}/submissions': MEMBER,
     'POST /aws-events/submissions/{id}/review': TEAM,

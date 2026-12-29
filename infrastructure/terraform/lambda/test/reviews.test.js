@@ -100,4 +100,51 @@ for (const stage of ['dual', 'read-new', 'new']) {
     assert.deepEqual(both.map((r) => r.status).sort(), [200, 409]);
     assert.deepEqual(balance(w, 'ann'), [200, 200]);
   });
+
+  test(`[${stage}] AWS events: one proof per member and event`, async () => {
+    const w = world({ POINTS_STAGE: stage });
+    w.db.seed(T.users, organiser(), member('ann'), member('bob')).seed(T.events, { id: 'e1', title: 'Summit', points: 200 }, { id: 'e2', title: 'Community Day', points: 50 });
+    const call = w.load('aws-events-crud');
+    const send = (as, id = 'e1') => call('POST', `/aws-events/${id}/submissions`, { as, body: { photoUrl: 'https://proof' }, resource: '/aws-events/{id}/submissions', params: { id } });
+    const review = (id, status) => call('POST', `/aws-events/submissions/${id}/review`, { as: 'org', body: { status }, resource: '/aws-events/submissions/{id}/review', params: { id } });
+    const mine = async (as) => (await call('GET', '/aws-events/submissions/mine', { as, resource: '/aws-events/submissions/mine' })).json.map((s) => [s.eventId, s.status]).sort();
+
+    // Two at the same moment: one gets through.
+    const both = await Promise.all([send('ann'), send('ann')]);
+    assert.deepEqual(both.map((r) => r.status).sort(), [201, 409]);
+    assert.equal((await send('bob')).status, 201);
+    assert.equal((await send('ann', 'e2')).status, 201);
+    assert.deepEqual(await mine('ann'), [['e1', 'pending'], ['e2', 'pending']]);
+    assert.deepEqual(await mine('bob'), [['e1', 'pending']]);
+    const pending = await call('GET', '/aws-events/submissions/pending', { as: 'org', resource: '/aws-events/submissions/pending' });
+    assert.equal(pending.json.length, 3);
+
+    // A rejected proof can be replaced; an approved one can't.
+    const first = both.find((r) => r.status === 201).json.id;
+    assert.equal((await review(first, 'rejected')).status, 200);
+    const second = await send('ann');
+    assert.equal(second.status, 201);
+    assert.equal((await review(first, 'approved')).status, 409);
+    assert.equal((await review(second.json.id, 'approved')).status, 200);
+    assert.equal((await send('ann')).status, 409);
+    assert.deepEqual(balance(w, 'ann'), [200, 200]);
+  });
+
+  test(`[${stage}] AWS events: repeats sent before places were held are paid once`, async () => {
+    const w = world({ POINTS_STAGE: stage });
+    const old = (id, userId, status) => ({ id, eventId: 'e1', userId, status, submittedAt: '2026-01-01T00:00:00.000Z' });
+    w.db.seed(T.users, organiser(), volunteer(), member('ann'), member('bob')).seed(T.events, { id: 'e1', title: 'Summit', points: 200 })
+      .seed(T.eventSubs, old('a1', 'ann', 'pending'), old('a2', 'ann', 'pending'), old('b1', 'bob', 'approved'), old('b2', 'bob', 'pending'));
+    const call = w.load('aws-events-crud');
+    const review = (id, status, as = 'org') => call('POST', `/aws-events/submissions/${id}/review`, { as, body: { status }, resource: '/aws-events/submissions/{id}/review', params: { id } });
+    assert.equal((await call('POST', '/aws-events/e1/submissions', { as: 'ann', body: {}, resource: '/aws-events/{id}/submissions', params: { id: 'e1' } })).status, 409);
+    const both = await Promise.all([review('a1', 'approved'), review('a2', 'approved', 'vol')]);
+    assert.deepEqual(both.map((r) => r.status).sort(), [200, 409]);
+    assert.deepEqual(balance(w, 'ann'), [200, 200]);
+    const spare = both[0].status === 200 ? 'a2' : 'a1';
+    assert.equal((await review(spare, 'rejected')).status, 200);
+    assert.equal((await call('POST', '/aws-events/e1/submissions', { as: 'ann', body: {}, resource: '/aws-events/{id}/submissions', params: { id: 'e1' } })).status, 409);
+    assert.equal((await review('b2', 'approved')).status, 409);
+    assert.deepEqual(balance(w, 'bob'), [0, 0]);
+  });
 }

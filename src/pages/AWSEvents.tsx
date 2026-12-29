@@ -1,4 +1,5 @@
 import { useState, useRef } from 'react';
+import { Link } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import { Header } from '@/components/layout/Header';
 import { Footer } from '@/components/layout/Footer';
@@ -13,11 +14,12 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { getAWSEvents, submitEventProof, getPendingEventSubmissions } from '@/lib/awsEvents';
 import { uploadFileToS3 } from '@/lib/s3Upload';
 import { useAuth } from '@/contexts/AuthContext';
+import { authHref } from '@/lib/redirect';
 import { toast } from 'sonner';
 import { format, parseISO } from 'date-fns';
-import { AWSEvent } from '@/lib/types';
+import { AWSEvent, AWSEventSubmission } from '@/lib/types';
 
-function SubmitProofDialog({ event, user, onSubmitted }: { event: AWSEvent, user: any, onSubmitted: () => void }) {
+function SubmitProofDialog({ event, user, onSubmitted }: { event: AWSEvent, user: any, onSubmitted: (submission: AWSEventSubmission) => void }) {
   const [open, setOpen] = useState(false);
   const [linkedInUrl, setLinkedInUrl] = useState('');
   const [file, setFile] = useState<File | null>(null);
@@ -41,7 +43,7 @@ function SubmitProofDialog({ event, user, onSubmitted }: { event: AWSEvent, user
       const photoUrl = await uploadFileToS3(file, 'aws-events-proofs');
 
       // 2. Submit proof
-      await submitEventProof(event.id, {
+      const submission = await submitEventProof(event.id, {
         userId: user.id,
         userName: user.name,
         userAvatar: user.avatar,
@@ -49,9 +51,9 @@ function SubmitProofDialog({ event, user, onSubmitted }: { event: AWSEvent, user
         photoUrl
       });
 
-      toast.success('Attendance proof submitted successfully!');
+      toast.success("Proof sent. You'll get your points once an organiser approves it.");
       setOpen(false);
-      onSubmitted();
+      onSubmitted(submission);
     } catch (error) {
       console.error('Error submitting proof:', error);
       toast.error(error instanceof Error ? error.message : 'Failed to submit proof. Please try again.');
@@ -86,9 +88,11 @@ function SubmitProofDialog({ event, user, onSubmitted }: { event: AWSEvent, user
           </div>
           
           <div className="space-y-2">
-            <Label>Event Photo <span className="text-destructive">*</span></Label>
-            <div 
-              className="border-2 border-dashed rounded-lg p-6 flex flex-col items-center justify-center cursor-pointer hover:bg-muted/50 transition-colors"
+            <Label htmlFor="event-photo">Event Photo <span className="text-destructive">*</span></Label>
+            <button
+              type="button"
+              id="event-photo"
+              className="w-full border-2 border-dashed rounded-lg p-6 flex flex-col items-center justify-center cursor-pointer hover:bg-muted/50 transition-colors"
               onClick={() => fileInputRef.current?.click()}
             >
               {file ? (
@@ -104,7 +108,7 @@ function SubmitProofDialog({ event, user, onSubmitted }: { event: AWSEvent, user
                   <p className="text-xs">With organizer or ID card</p>
                 </div>
               )}
-            </div>
+            </button>
             <input 
               type="file" 
               ref={fileInputRef} 
@@ -217,12 +221,15 @@ export default function AWSEvents() {
                           <SubmitProofDialog 
                             event={event} 
                             user={user} 
-                            onSubmitted={() => queryClient.invalidateQueries({ queryKey: ['aws-events-pending'] })}
+                            onSubmitted={(submission) => {
+                              // Only the team may list pending proofs, so keep the member's own one here.
+                              queryClient.setQueryData<AWSEventSubmission[]>(['aws-events-pending'], (list = []) => [submission, ...list]);
+                            }}
                           />
                         )
                       ) : (
-                        <Button variant="outline" className="w-full mt-auto" disabled>
-                          Login to Submit Proof
+                        <Button variant="outline" className="w-full mt-auto" asChild>
+                          <Link to={authHref('/login', '/aws-events')}>Log in to submit proof</Link>
                         </Button>
                       )}
                     </CardContent>

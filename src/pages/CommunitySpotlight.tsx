@@ -1,5 +1,6 @@
 import { useState, useEffect, useMemo, forwardRef } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
+import { authHref } from '@/lib/redirect';
 import { motion, AnimatePresence } from 'framer-motion';
 import { format, formatDistanceToNow } from 'date-fns';
 import { Header } from '@/components/layout/Header';
@@ -748,7 +749,8 @@ function SpotlightDetailDialog({
 }
 
 export default function CommunitySpotlight() {
-  const { user, isAuthenticated } = useAuth();
+  const { user, isAuthenticated, isLoading: authLoading } = useAuth();
+  const [loadFailed, setLoadFailed] = useState(false);
   const [submissions, setSubmissions] = useState<SpotlightSubmission[]>([]);
   const [mySubmissions, setMySubmissions] = useState<SpotlightSubmission[]>([]);
   const [loading, setLoading] = useState(true);
@@ -765,6 +767,7 @@ export default function CommunitySpotlight() {
 
   const fetchData = async () => {
     setLoading(true);
+    setLoadFailed(false);
     try {
       // The API already drops submissions past their visibility window; the local
       // filter keeps the grid correct against responses that predate that field.
@@ -778,6 +781,7 @@ export default function CommunitySpotlight() {
       }
     } catch (error) {
       console.error('Failed to fetch spotlight data:', error);
+      setLoadFailed(true);
     } finally {
       setLoading(false);
     }
@@ -831,6 +835,7 @@ export default function CommunitySpotlight() {
   };
 
   // "Add a project" or "Add a blog" on a profile links here with ?submit=<type>.
+  // Logging in to submit comes back with ?submit=new.
   useEffect(() => {
     const submit = searchParams.get('submit');
     if (!submit || !user) return;
@@ -838,6 +843,8 @@ export default function CommunitySpotlight() {
       setEditing(null);
       setCreateType(submit);
       setFormOpen(true);
+    } else if (submit === 'new') {
+      openCreate();
     }
     const next = new URLSearchParams(searchParams);
     next.delete('submit');
@@ -940,6 +947,11 @@ export default function CommunitySpotlight() {
               </p>
             </motion.div>
 
+            {!authLoading && !isAuthenticated && (
+              <Button asChild>
+                <Link to={authHref('/login', '/community-spotlight?submit=new')}>Log in to submit your work</Link>
+              </Button>
+            )}
             {isAuthenticated && (
               <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.2 }}>
                 <Button
@@ -1048,6 +1060,11 @@ export default function CommunitySpotlight() {
             <div className="text-center py-20">
               <Loader2 className="h-10 w-10 animate-spin mx-auto text-primary mb-4" />
               <p className="text-muted-foreground">Loading spotlight...</p>
+            </div>
+          ) : loadFailed && submissions.length === 0 ? (
+            <div className="text-center py-20">
+              <p className="text-muted-foreground mb-4">The spotlights couldn't be loaded.</p>
+              <Button variant="outline" onClick={fetchData}>Try again</Button>
             </div>
           ) : filteredSubmissions.length === 0 ? (
             <div className="text-center py-20">

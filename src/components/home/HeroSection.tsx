@@ -5,7 +5,8 @@ import { Button } from '@/components/ui/button';
 import { useQuery } from '@tanstack/react-query';
 import { getCommunityStats } from '@/lib/stats';
 import { useAuth } from '@/contexts/AuthContext';
-import { MEETUP_MEMBER_COUNT, MEETUPS_HOSTED_COUNT, BEST_UG_NOMINATIONS } from '@/data/achievements';
+import { verifyMeetupHref } from '@/lib/redirect';
+import { MEETUP_MEMBER_COUNT, MEETUPS_HOSTED_COUNT } from '@/data/achievements';
 
 export function HeroSection() {
   const { data: stats, isLoading: statsLoading } = useQuery({
@@ -13,11 +14,14 @@ export function HeroSection() {
     queryFn: getCommunityStats,
   });
 
-  const { isAuthenticated } = useAuth();
+  const { user, isAuthenticated } = useAuth();
   const activeSprint = stats?.activeSprint ?? null;
 
+  // Events and sprints need a verified Meetup membership, so that comes first.
   // Only point at the sprint while one is running.
-  const primaryAction = activeSprint
+  const primaryAction = user && !user.meetupVerified
+    ? { label: 'Verify Meetup, get 100 points', path: verifyMeetupHref('/') }
+    : activeSprint
     ? { label: 'Join Skill Sprint', path: '/skill-sprint' }
     : isAuthenticated
       ? { label: 'Explore Circles', path: '/circles' }
@@ -35,7 +39,6 @@ export function HeroSection() {
     { label: 'Active Platform Users', value: stats?.memberCount ?? 0, icon: Users },
     { label: 'Meetups Hosted', value: MEETUPS_HOSTED_COUNT, icon: CalendarCheck, isStatic: true },
     { label: 'Events in 2026', value: stats?.meetupCount ?? 0, icon: Calendar },
-    { label: 'Best UG Nominations', value: BEST_UG_NOMINATIONS, icon: Trophy, isStatic: true },
     { label: 'Badges Awarded', value: stats?.badgeCount ?? 0, icon: Award },
   ];
 
@@ -165,12 +168,12 @@ const itemVariants: Variants = {
           {/* Stats */}
           <motion.div
             variants={itemVariants}
-            className="grid grid-cols-2 md:grid-cols-3 gap-4 max-w-4xl mx-auto"
+            className="flex flex-wrap justify-center gap-4 max-w-4xl mx-auto"
           >
             {statCards.map((stat, index) => (
               <motion.div
                 key={stat.label}
-                className="glass-card rounded-xl p-4 text-center"
+                className="glass-card rounded-xl p-4 text-center w-[calc(50%-0.5rem)] md:w-[calc(33.333%-0.75rem)]"
                 whileHover={{ scale: 1.05, y: -5 }}
                 transition={{ duration: 0.2 }}
               >
@@ -193,7 +196,7 @@ const itemVariants: Variants = {
                     animate={{ opacity: 1, scale: 1 }}
                     transition={{ delay: index * 0.1 }}
                   >
-                    {stats ? `${stat.value}+` : '–'}
+                    {stats ? `${stat.value.toLocaleString('en-US')}+` : '–'}
                   </motion.p>
                 )}
                 <p className="text-sm text-muted-foreground">{stat.label}</p>

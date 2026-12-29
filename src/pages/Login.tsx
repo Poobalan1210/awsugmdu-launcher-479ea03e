@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { useRef, useState } from 'react';
+import { Link, Navigate, useNavigate, useSearchParams } from 'react-router-dom';
 import { Eye, EyeOff, Mail, Lock, Loader2, ShieldCheck } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -27,7 +27,10 @@ export default function Login() {
   const [searchParams] = useSearchParams();
   const safeRedirect = safeRedirectPath(searchParams.get('redirect'));
   const links = useAuthLinks();
-  const { signIn, confirmSignUp, resendConfirmationCode } = useAuth();
+  const { signIn, confirmSignUp, resendConfirmationCode, isAuthenticated, isLoading: authLoading } = useAuth();
+  // Set once, so signing in on this page still goes through its own steps.
+  const arrivedSignedIn = useRef<boolean | null>(null);
+  if (!authLoading && arrivedSignedIn.current === null) arrivedSignedIn.current = isAuthenticated;
   const { toast } = useToast();
 
   // The account exists but its email was never confirmed (signup stopped at the
@@ -66,11 +69,6 @@ export default function Login() {
       }
       const errorMessage = messageOf(err, 'Failed to sign in. Please check your credentials.');
       setError(errorMessage);
-      toast({
-        title: "Sign in failed",
-        description: errorMessage,
-        variant: "destructive",
-      });
     } finally {
       setIsLoading(false);
     }
@@ -130,6 +128,8 @@ export default function Login() {
     setCode('');
     setError(null);
   };
+
+  if (arrivedSignedIn.current) return <Navigate to={safeRedirect || '/'} replace />;
 
   return (
     <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-background via-muted/30 to-background p-4">

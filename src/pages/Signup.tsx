@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect } from 'react';
-import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { Navigate, Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Eye, EyeOff, Mail, Lock, User, Building2, GraduationCap, Briefcase, MapPin, Globe, ChevronRight, ChevronLeft, Check, Loader2, Shield, Camera, Upload, Linkedin, Github, Twitter } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -19,7 +19,7 @@ import { createUserProfile } from '@/lib/userProfile';
 import { UnconfirmedAccountError, messageOf, nameOf } from '@/lib/authErrors';
 import { useAuthLinks } from '@/hooks/useAuthLinks';
 import { PASSWORD_HINT, isAcceptablePassword } from '@/lib/password';
-import { safeRedirectPath } from '@/lib/redirect';
+import { safeRedirectPath, verifyMeetupHref } from '@/lib/redirect';
 import { normalizeUrl } from '@/lib/utils';
 
 type UserType = 'student' | 'professional';
@@ -71,7 +71,10 @@ export default function Signup() {
   const redirectTo = safeRedirectPath(searchParams.get('redirect'));
   const prefillEmail = searchParams.get('email') || '';
   const { toast } = useToast();
-  const { signUp, confirmSignUp, resendConfirmationCode, signIn, signOut, refreshUser } = useAuth();
+  const { signUp, confirmSignUp, resendConfirmationCode, signIn, signOut, refreshUser, isAuthenticated, isLoading: authLoading } = useAuth();
+  // Set once, because signing up signs the member in before the last step.
+  const arrivedSignedIn = useRef<boolean | null>(null);
+  if (!authLoading && arrivedSignedIn.current === null) arrivedSignedIn.current = isAuthenticated;
   const [userId, setUserId] = useState<string | null>(null);
   // This email already had a login from an earlier signup that stopped before
   // the email code: we confirm that login instead of creating a new one.
@@ -417,7 +420,8 @@ export default function Signup() {
       });
 
       // Back to the page that sent them here (a speaker invitation, say).
-      navigate(redirectTo ?? '/');
+      // Otherwise to Meetup verification, which events and sprints need.
+      navigate(redirectTo ?? verifyMeetupHref('/'));
     } catch (error: any) {
       console.error('Signup error:', error);
       const errorMessage = error.message || "Failed to create your account. Please try again.";
@@ -472,6 +476,8 @@ export default function Signup() {
       opacity: 0,
     }),
   };
+
+  if (arrivedSignedIn.current) return <Navigate to={redirectTo ?? '/'} replace />;
 
   return (
     <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-background via-muted/30 to-background p-4">

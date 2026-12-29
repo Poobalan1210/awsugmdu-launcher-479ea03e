@@ -148,6 +148,7 @@ function GroupDetail({ group: initialGroup, onBack }: { group: Circle; onBack: (
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [searchParams] = useSearchParams();
+  const [joining, setJoining] = useState(false);
   const [newMessage, setNewMessage] = useState('');
   const [replyingTo, setReplyingTo] = useState<string | null>(null);
   const [replyContent, setReplyContent] = useState('');
@@ -326,6 +327,27 @@ function GroupDetail({ group: initialGroup, onBack }: { group: Circle; onBack: (
       }
       return newSet;
     });
+  };
+
+  const handleJoin = async () => {
+    if (!user) {
+      navigate(authHref('/login', `/circles?group=${group.id}`));
+      return;
+    }
+    setJoining(true);
+    try {
+      await joinCircle(group.id, user.id);
+      toast.success(`You're in ${group.name}`);
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['circle', group.id] }),
+        queryClient.invalidateQueries({ queryKey: ['circles'] }),
+      ]);
+    } catch (error) {
+      console.error('Error joining group:', error);
+      toast.error(error instanceof Error ? error.message : 'Failed to join');
+    } finally {
+      setJoining(false);
+    }
   };
 
   const handleSendMessage = async (e: React.FormEvent) => {
@@ -591,25 +613,9 @@ function GroupDetail({ group: initialGroup, onBack }: { group: Circle; onBack: (
         </div>
 
         {!isMember && (
-          <Button className="mt-6" onClick={async () => {
-            if (!user) {
-              toast.error('Please login to join groups');
-              navigate(authHref('/login', `/circles?group=${group.id}`));
-              return;
-            }
-            try {
-              await joinCircle(group.id, user.id);
-              toast.success('Joined group successfully!');
-              // Refresh the group data without full page reload
-              queryClient.invalidateQueries({ queryKey: ['circle', group.id] });
-              queryClient.invalidateQueries({ queryKey: ['circles'] });
-            } catch (error) {
-              console.error('Error joining group:', error);
-              toast.error('Failed to join group');
-            }
-          }}>
+          <Button className="mt-6" onClick={handleJoin} disabled={joining}>
             <Users className="h-4 w-4 mr-2" />
-            Join This Group
+            {!user ? 'Log in to join' : joining ? 'Joining...' : isAgentCircle ? 'Follow' : 'Join this circle'}
           </Button>
         )}
       </div>
@@ -646,7 +652,7 @@ function GroupDetail({ group: initialGroup, onBack }: { group: Circle; onBack: (
                   </p>
                 </div>
               ) : user ? (
-                isMember && (
+                isMember ? (
                   <form ref={composerFormRef} onSubmit={handleSendMessage} className="p-4 rounded-lg bg-muted/50">
                     <div className="flex gap-4">
                       <Avatar className="h-10 w-10">
@@ -668,6 +674,13 @@ function GroupDetail({ group: initialGroup, onBack }: { group: Circle; onBack: (
                       </div>
                     </div>
                   </form>
+                ) : (
+                  <div className="p-4 rounded-lg bg-muted/50 text-center">
+                    <p className="text-muted-foreground mb-3">Join this circle to post messages.</p>
+                    <Button onClick={handleJoin} disabled={joining}>
+                      {joining ? 'Joining...' : 'Join this circle'}
+                    </Button>
+                  </div>
                 )
               ) : (
                 <div className="p-4 rounded-lg bg-muted/50 text-center">
@@ -1408,7 +1421,7 @@ export default function Circles() {
   };
 
   // Fetch certification groups from backend
-  const { data: allGroups = [], isLoading } = useQuery({
+  const { data: allGroups = [], isLoading, isError, refetch } = useQuery({
     queryKey: ['circles'],
     queryFn: () => listCircles(),
     staleTime: 60000, // Cache for 1 minute
@@ -1428,21 +1441,17 @@ export default function Circles() {
   const agentGroups = allGroups.filter(g => g.level === 'AI-Curated' || !!g.agentConfig?.enabled);
   const communityGroups = allGroups.filter(g => g.level !== 'AI-Curated' && !g.agentConfig?.enabled);
 
-  const groupsByLevel = {
-    General: communityGroups.filter(g => g.level === 'General'),
-    Foundational: communityGroups.filter(g => g.level === 'Foundational'),
-    Associate: communityGroups.filter(g => g.level === 'Associate'),
-    Professional: communityGroups.filter(g => g.level === 'Professional'),
-    Specialty: communityGroups.filter(g => g.level === 'Specialty'),
-  };
-
   return (
     <div className="min-h-screen flex flex-col">
       <Header />
       
       <main className="flex-1 container mx-auto px-4 py-8">
         <AnimatePresence mode="wait">
-          {selectedGroup ? (
+          {groupId && isLoading ? (
+            <div key="loading" className="flex justify-center py-24" role="status" aria-label="Loading circle">
+              <Clock className="h-8 w-8 animate-spin text-muted-foreground" />
+            </div>
+          ) : selectedGroup ? (
             <GroupDetail 
               key={selectedGroup.id}
               group={selectedGroup} 
@@ -1515,7 +1524,13 @@ export default function Circles() {
               )}
 
               {/* Empty State */}
-              {!isLoading && allGroups.length === 0 && (
+              {isError && (
+                <div className="py-12 text-center">
+                  <p className="mb-4 text-muted-foreground">The circles couldn't be loaded.</p>
+                  <Button variant="outline" onClick={() => refetch()}>Try again</Button>
+                </div>
+              )}
+              {!isLoading && !isError && allGroups.length === 0 && (
                 <Card className="glass-card">
                   <CardContent className="p-12 text-center">
                     <Award className="h-12 w-12 mx-auto mb-4 text-muted-foreground" />
@@ -1556,27 +1571,28 @@ export default function Circles() {
                 </section>
               )}
 
-              {/* Study Groups by Level */}
-              {!isLoading && Object.entries(groupsByLevel).map(([level, groups]) => groups.length > 0 && (
-                <section key={level} className="mb-12">
-                  <h2 className="text-2xl font-bold mb-6">{level === 'General' ? 'General' : `${level} Level`}</h2>
+              {/* Each card shows its own level. */}
+              {!isLoading && communityGroups.length > 0 && (
+                <section className="mb-12">
+                  <h2 className="text-2xl font-bold mb-1">Community Circles</h2>
+                  <p className="text-muted-foreground mb-6">Run by members. Join in, ask questions and share.</p>
                   <div className="grid gap-6 md:grid-cols-2 lg:grid-cols-3">
-                    {groups.map((group, index) => (
+                    {communityGroups.map((group, index) => (
                       <motion.div
                         key={group.id}
                         initial={{ opacity: 0, y: 20 }}
                         animate={{ opacity: 1, y: 0 }}
                         transition={{ delay: index * 0.1 }}
                       >
-                        <GroupCard 
-                          group={group} 
+                        <GroupCard
+                          group={group}
                           onSelect={() => openGroup(group)}
                         />
                       </motion.div>
                     ))}
                   </div>
                 </section>
-              ))}
+              )}
               </div>
             </motion.div>
           )}

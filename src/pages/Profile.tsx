@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
-import { useParams, Link, Navigate } from 'react-router-dom';
+import { useParams, useSearchParams, Link, Navigate } from 'react-router-dom';
+import { authHref, currentPath, safeRedirectPath } from '@/lib/redirect';
 import { motion } from 'framer-motion';
 import { Header } from '@/components/layout/Header';
 import { Footer } from '@/components/layout/Footer';
@@ -85,7 +86,10 @@ export default function Profile() {
   // All available badges (hardcoded + custom from API)
   const [allBadges, setAllBadges] = useState<import('@/lib/types').Badge[]>(builtInBadges);
 
-  const [showMeetupDialog, setShowMeetupDialog] = useState(false);
+  const [searchParams] = useSearchParams();
+  // ?verify=1 opens the Meetup dialog; ?next= is where to go once verified.
+  const [showMeetupDialog, setShowMeetupDialog] = useState(searchParams.get('verify') === '1');
+  const verifyNext = safeRedirectPath(searchParams.get('next'));
   const [meetupUrl, setMeetupUrl] = useState('');
   const [meetupVerifying, setMeetupVerifying] = useState(false);
   const [meetupError, setMeetupError] = useState<string | null>(null);
@@ -298,7 +302,7 @@ export default function Profile() {
         );
         setShowMeetupDialog(false);
         // Reload page to reflect new point data and verification status
-        setTimeout(() => window.location.reload(), 1500);
+        setTimeout(() => window.location.assign(verifyNext ?? '/profile'), 1500);
       } else {
         setMeetupError(result.error || 'Please provide a valid Meetup profile URL.');
       }
@@ -342,7 +346,7 @@ export default function Profile() {
   // Signed out on their own profile, from the link in a prize email for
   // instance: log in, then come straight back here.
   if (!slug && !authUser) {
-    return <Navigate to={`/login?redirect=${encodeURIComponent('/profile')}`} replace />;
+    return <Navigate to={authHref('/login', currentPath())} replace />;
   }
 
   if (!user) {
@@ -1702,7 +1706,7 @@ export default function Profile() {
       </Dialog>
 
       {/* Meetup Verification Modal */}
-      <Dialog open={showMeetupDialog} onOpenChange={setShowMeetupDialog}>
+      <Dialog open={showMeetupDialog && !!isOwnProfile && !user.meetupVerified} onOpenChange={setShowMeetupDialog}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">

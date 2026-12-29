@@ -28,6 +28,7 @@ import { getHackathons, getHackathon, getHackathonTeams, getHackathonSubmissions
 import { uploadFileToS3 } from '@/lib/s3Upload';
 import { normalizeUrl } from '@/lib/utils';
 import { useAuth } from '@/contexts/AuthContext';
+import { authHref, currentPath, verifyMeetupHref } from '@/lib/redirect';
 import {
   DynamicSubmissionFields, validateSubmissionFields,
 } from '@/components/shared/DynamicSubmissionFields';
@@ -1702,7 +1703,7 @@ function TeamKitSection({ hackathon, team }: { hackathon: Hackathon; team: Hacka
             Verify your Meetup membership in your profile to download the kit
             {kit.apiKeys ? ' and get your team API key' : ''}.
           </p>
-          <Button size="sm" onClick={() => navigate('/profile')} className="gap-2 shrink-0">
+          <Button size="sm" onClick={() => navigate(verifyMeetupHref(currentPath()))} className="gap-2 shrink-0">
             <CheckCircle className="h-4 w-4" />Verify Meetup
           </Button>
         </div>
@@ -2119,7 +2120,7 @@ function HackathonDetailView({ hackathonId }: { hackathonId: string }) {
   };
 
   const handleRegister = async () => {
-    if (!user) { toast.error('Sign in to register'); return; }
+    if (!user) { navigate(authHref('/login', `/hackathons/${hackathonId}`)); return; }
     setRegistering(true);
     try {
       const result = await registerForHackathon(hackathonId, {
@@ -2160,6 +2161,7 @@ function HackathonDetailView({ hackathonId }: { hackathonId: string }) {
   }
 
   const teamsOpen = isRegistrationOpen(hackathon);
+  const hasEnded = hackathon.status === 'completed' || hackathon.status === 'judging';
   const individualMentor = user ? hackathon.individualMentors?.[user.id] : undefined;
   const solo = isSoloHackathon(hackathon);
   const soloKitPerks = hackathon.kit
@@ -2275,10 +2277,10 @@ function HackathonDetailView({ hackathonId }: { hackathonId: string }) {
                   </Button>
                 )}
 
-                {!isRegistered ? (
+                {!isRegistered && hasEnded ? null : !isRegistered ? (
                   <Button onClick={handleRegister} disabled={registering} className="gap-2">
                     {registering ? <Loader2 className="h-4 w-4 animate-spin" /> : <Rocket className="h-4 w-4" />}
-                    Register
+                    {user ? 'Register' : 'Log in to register'}
                   </Button>
                 ) : (
                   <Badge className="gap-1.5 bg-emerald-500/10 text-emerald-600 border-emerald-500/20">
@@ -2300,7 +2302,7 @@ function HackathonDetailView({ hackathonId }: { hackathonId: string }) {
               </span>
               <span className="inline-flex items-center gap-1.5">
                 <Clock className="h-4 w-4" />
-                Submissions close {fmt(hackathon.submissionDeadline || hackathon.endDate)}
+                {hasEnded ? 'Submissions closed' : 'Submissions close'} {fmt(hackathon.submissionDeadline || hackathon.endDate)}
               </span>
               {hackathon.sprintId && (
                 <Link

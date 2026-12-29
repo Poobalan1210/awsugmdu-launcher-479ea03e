@@ -16,11 +16,13 @@ import { Rocket, Calendar, Users, Github, MessageSquare, Video, Send, Clock, Ext
 import { toast } from 'sonner';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Sprint, Meetup, Hackathon } from '@/lib/types';
+import { Sprint, Meetup, Hackathon, SubmissionField } from '@/lib/types';
 import { getHackathonsBySprint } from '@/lib/hackathons';
 import { getSprintSummaries, getSprint, registerForSprint, submitWork, type SprintSummary } from '@/lib/sprints';
 import { getMeetups, getMeetupsBySprint } from '@/lib/meetups';
-import { authHref } from '@/lib/redirect';
+import { authHref, verifyMeetupHref } from '@/lib/redirect';
+import { formatTime } from '@/lib/formatTime';
+import { NextEventNotice } from '@/components/common/NextEventNotice';
 import { uploadFileToS3 } from '@/lib/s3Upload';
 import { format, parseISO } from 'date-fns';
 import { generateSprintSubmissionShare, generateSprintShare } from '@/lib/sharing';
@@ -28,21 +30,6 @@ import { useAuth } from '@/contexts/AuthContext';
 import { DiscussionForum } from '@/components/discussions/DiscussionForum';
 import { ShareButton } from '@/components/common/ShareButton';
 import { matchesSprintSlug, sprintPath } from '@/lib/sprintSlug';
-
-// Helper to format time with AM/PM
-function formatTime(time: string): string {
-  if (!time) return '';
-  // Extract time part (e.g., "10:00" from "10:00 IST")
-  const timeMatch = time.match(/(\d{1,2}):(\d{2})/);
-  if (!timeMatch) return time;
-  
-  const hours = parseInt(timeMatch[1], 10);
-  const minutes = timeMatch[2];
-  const ampm = hours >= 12 ? 'PM' : 'AM';
-  const displayHours = hours % 12 || 12;
-  
-  return `${displayHours}:${minutes} ${ampm}`;
-}
 
 const participantsOf = (sprint: Pick<Sprint, 'registeredUsers' | 'participants'>) =>
   sprint.registeredUsers?.length ?? sprint.participants ?? 0;
@@ -101,6 +88,17 @@ function SprintCard({ sprint, sessionCount, onSelect }: { sprint: SprintSummary;
   );
 }
 
+const URL_FIELDS: SubmissionField[] = [
+  { id: 'blogUrl', label: 'AWS Builder Center post', type: 'text', placeholder: 'https://builder.aws.com/...', required: false },
+  { id: 'githubUrl', label: 'GitHub Repository URL', type: 'text', placeholder: 'https://github.com/username/project', required: false },
+];
+
+const DEFAULT_FIELDS: SubmissionField[] = [
+  ...URL_FIELDS,
+  { id: 'supportingDocuments', label: 'Supporting Documents', type: 'file', placeholder: 'Screenshots, diagrams, or other supporting materials', required: false },
+  { id: 'comments', label: 'Comments', type: 'textarea', placeholder: 'Tell us about what you built and learned...', required: false },
+];
+
 function SubmitWorkForm({ sprint, onSuccess }: { sprint: Sprint; onSuccess?: () => void }) {
   const { user } = useAuth();
   const [loading, setLoading] = useState(false);
@@ -110,6 +108,12 @@ function SubmitWorkForm({ sprint, onSuccess }: { sprint: Sprint; onSuccess?: () 
   const [customFields, setCustomFields] = useState<Record<string, any>>({});
   const [supportingFiles, setSupportingFiles] = useState<File[]>([]);
   const [uploadingFiles, setUploadingFiles] = useState(false);
+
+  // The API takes one submission at a time, so show a pending one instead of the form.
+  const mine = (sprint.submissions ?? [])
+    .filter((s) => s.userId === user?.id)
+    .sort((a, b) => b.submittedAt.localeCompare(a.submittedAt))[0];
+  const pending = mine?.status === 'pending';
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files) {
@@ -132,9 +136,10 @@ function SubmitWorkForm({ sprint, onSuccess }: { sprint: Sprint; onSuccess?: () 
 
     // Validate standard fields first or as part of form config
     if (blogUrl) {
-      const urlPattern = /^https?:\/\/.+\..+$/;
+      // The API accepts only Builder Center posts.
+      const urlPattern = /^https:\/\/builder\.aws\.com\/.+$/;
       if (!urlPattern.test(blogUrl)) {
-        toast.error('Please provide a valid URL for the blog post');
+        toast.error('The blog post has to be on AWS Builder Center (https://builder.aws.com/...)');
         return;
       }
     }
@@ -150,7 +155,7 @@ function SubmitWorkForm({ sprint, onSuccess }: { sprint: Sprint; onSuccess?: () 
 
     // At least one URL is required
     if (!blogUrl && !githubUrl) {
-      toast.error('Please provide at least one of: Blog URL or GitHub repository URL');
+      toast.error('Add your AWS Builder Center post, your GitHub repository, or both');
       return;
     }
 
@@ -182,10 +187,10 @@ function SubmitWorkForm({ sprint, onSuccess }: { sprint: Sprint; onSuccess?: () 
           uploadedDocUrls = await Promise.all(
             supportingFiles.map(file => uploadFileToS3(file, 'submission-files'))
           );
-          toast.success(`Uploaded ${supportingFiles.length} supporting document(s)`);
         } catch (error) {
           console.error('Error uploading files:', error);
-          toast.error('Failed to upload some files. Continuing with submission...');
+          toast.error("Your files couldn't be uploaded, so nothing was submitted. Please try again.");
+          return;
         } finally {
           setUploadingFiles(false);
         }
@@ -203,8 +208,6 @@ function SubmitWorkForm({ sprint, onSuccess }: { sprint: Sprint; onSuccess?: () 
         customFields: Object.keys(customFields).length > 0 ? customFields : undefined,
       });
 
-      toast.success('Work submitted successfully! Awaiting review.');
-      
       // Show share option
       const shareData = generateSprintSubmissionShare(user.name, sprint.title, sprint.id);
       toast.success(
@@ -215,11 +218,11 @@ function SubmitWorkForm({ sprint, onSuccess }: { sprint: Sprint; onSuccess?: () 
             size="sm"
             onClick={() => {
               if (navigator.share) {
-                navigator.share({
-                  title: shareData.title,
-                  text: shareData.text,
-                  url: shareData.url,
-                });
+                navigator.share({ title: shareData.title, text: shareData.text, url: shareData.url }).catch(() => {});
+              } else {
+                navigator.clipboard.writeText(`${shareData.text} ${shareData.url}`)
+                  .then(() => toast.success('Copied. Paste it wherever you want to share it.'))
+                  .catch(() => toast.error('Could not copy the text'));
               }
             }}
           >
@@ -256,21 +259,30 @@ function SubmitWorkForm({ sprint, onSuccess }: { sprint: Sprint; onSuccess?: () 
           Submit Your Work
         </CardTitle>
         <CardDescription>
-          Share your blog post and/or GitHub repository to earn points
+          Add your AWS Builder Center post, your GitHub repository, or both. At least one is needed.
         </CardDescription>
       </CardHeader>
       <CardContent>
-        <form onSubmit={handleSubmit} className="space-y-6">
+        {mine && (
+          <div className={`rounded-lg border bg-muted/50 p-4 text-sm ${pending ? '' : 'mb-6'}`}>
+            <p className="font-medium">
+              {pending ? 'Your work is waiting for review' : mine.status === 'approved' ? `Approved: +${mine.points} points` : 'Your last submission was not approved'}
+            </p>
+            <p className="text-muted-foreground">
+              Sent {format(parseISO(mine.submittedAt), 'MMM d, yyyy')}.{mine.feedback ? ` ${mine.feedback}` : ''}
+              {pending ? ' You can submit again once it has been reviewed.' : ''}
+            </p>
+          </div>
+        )}
+        {!pending && <form onSubmit={handleSubmit} className="space-y-6">
           {/* Standard and Custom Fields */}
           <div className="space-y-6">
-            {(sprint.submissionFormConfig && sprint.submissionFormConfig.length > 0 
-              ? sprint.submissionFormConfig 
-              : [
-                  { id: 'blogUrl', label: 'Blog URL', type: 'text', placeholder: 'AWS Builder Center preferred', required: false },
-                  { id: 'githubUrl', label: 'GitHub Repository URL', type: 'text', placeholder: 'https://github.com/username/project', required: false },
-                  { id: 'supportingDocuments', label: 'Supporting Documents', type: 'file', placeholder: 'Screenshots, diagrams, or other supporting materials', required: false },
-                  { id: 'comments', label: 'Comments', type: 'textarea', placeholder: 'Tell us about what you built and learned...', required: false }
-                ]
+            {(sprint.submissionFormConfig && sprint.submissionFormConfig.length > 0
+              // Every submission needs one of the two links, so always offer them.
+              ? sprint.submissionFormConfig.some((f) => f.id === 'blogUrl' || f.id === 'githubUrl')
+                ? sprint.submissionFormConfig
+                : [...URL_FIELDS, ...sprint.submissionFormConfig]
+              : DEFAULT_FIELDS
             ).map((field) => (
               <div key={field.id} className="space-y-3">
                 <Label htmlFor={field.id}>
@@ -293,7 +305,7 @@ function SubmitWorkForm({ sprint, onSuccess }: { sprint: Sprint; onSuccess?: () 
                     />
                     {field.id === 'blogUrl' && (
                       <p className="text-xs text-muted-foreground">
-                        Share your learning journey through a blog post (AWS Builder Center preferred)
+                        Only posts on AWS Builder Center (builder.aws.com) are accepted
                       </p>
                     )}
                     {field.id === 'githubUrl' && (
@@ -433,7 +445,7 @@ function SubmitWorkForm({ sprint, onSuccess }: { sprint: Sprint; onSuccess?: () 
               </>
             )}
           </Button>
-        </form>
+        </form>}
 
         {/* Past Submissions */}
         {sprint.submissions && sprint.submissions.length > 0 && (
@@ -491,59 +503,24 @@ function SubmitWorkForm({ sprint, onSuccess }: { sprint: Sprint; onSuccess?: () 
   );
 }
 
+/** Confirms joining. The member's profile already holds their details, so nothing is asked again. */
 function JoinSprintDialog({ sprint, open, onOpenChange, onSuccess }: { 
   sprint: Sprint; 
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onSuccess?: () => void;
 }) {
-  const { user, isAuthenticated } = useAuth();
-  const navigate = useNavigate();
+  const { user } = useAuth();
   const [loading, setLoading] = useState(false);
-  const [formData, setFormData] = useState({
-    name: user?.name || '',
-    email: user?.email || '',
-    designation: user?.designation || '',
-    company: user?.company || '',
-    experience: '',
-    expectations: ''
-  });
 
-  const isRegistered = user && sprint.registeredUsers?.includes(user.id);
-
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    
-    if (!isAuthenticated || !user) {
-      toast.error('Please log in to join this sprint');
-      return;
-    }
-
-    if (!user.meetupVerified) {
-      toast.error('Verification required: Please verify your Meetup membership in your profile first.', {
-        action: {
-          label: 'Verify Now',
-          onClick: () => navigate('/profile')
-        }
-      });
-      return;
-    }
-
+  const handleJoin = async () => {
+    if (!user) return;
     setLoading(true);
     try {
       const result = await registerForSprint(sprint.id, user.id);
-      
-      if (result.alreadyRegistered) {
-        toast.info('You are already registered for this sprint');
-      } else {
-        toast.success('Successfully joined the sprint!');
-      }
-      
+      toast.success(result.alreadyRegistered ? 'You are already in this sprint' : `You're in ${sprint.title}`);
       onOpenChange(false);
-      // Pass the updated sprint data back
-      if (onSuccess) {
-        onSuccess();
-      }
+      onSuccess?.();
     } catch (error) {
       console.error('Registration error:', error);
       toast.error(error instanceof Error ? error.message : 'Failed to join sprint');
@@ -554,97 +531,24 @@ function JoinSprintDialog({ sprint, open, onOpenChange, onSuccess }: {
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-lg">
+      <DialogContent className="max-w-md">
         <DialogHeader>
-          <DialogTitle>Join {sprint.title}</DialogTitle>
+          <DialogTitle>{user?.meetupVerified ? `Join ${sprint.title}` : 'Verify your Meetup membership first'}</DialogTitle>
           <DialogDescription>
-            Register to participate in this sprint and access all resources.
+            {user?.meetupVerified
+              ? "You'll be able to open the sessions, take part in the discussion and submit your work for points."
+              : 'You only do this once. It takes a minute, earns you 100 points, and brings you back to this sprint.'}
           </DialogDescription>
         </DialogHeader>
-        
-        {isRegistered ? (
-          <div className="text-center py-8">
-            <CheckCircle className="h-16 w-16 text-green-500 mx-auto mb-4" />
-            <h3 className="text-lg font-semibold mb-2">You're Already Registered!</h3>
-            <p className="text-muted-foreground">
-              You have access to all sprint resources, sessions, and the discussion forum.
-            </p>
-          </div>
+        {user?.meetupVerified ? (
+          <Button onClick={handleJoin} disabled={loading}>
+            {loading ? <Clock className="h-4 w-4 mr-2 animate-spin" /> : <Rocket className="h-4 w-4 mr-2" />}
+            {loading ? 'Joining...' : 'Join sprint'}
+          </Button>
         ) : (
-          <form onSubmit={handleSubmit} className="space-y-4">
-            <div className="grid grid-cols-2 gap-4">
-              <div className="space-y-2">
-                <Label>Full Name</Label>
-                <Input 
-                  value={formData.name}
-                  onChange={(e) => setFormData({ ...formData, name: e.target.value })}
-                  required
-                />
-              </div>
-              <div className="space-y-2">
-                <Label>Email</Label>
-                <Input 
-                  type="email"
-                  value={formData.email}
-                  onChange={(e) => setFormData({ ...formData, email: e.target.value })}
-                  required
-                />
-              </div>
-            </div>
-            <div className="grid grid-cols-2 gap-4">
-              <div className="space-y-2">
-                <Label>Designation</Label>
-                <Input 
-                  value={formData.designation}
-                  onChange={(e) => setFormData({ ...formData, designation: e.target.value })}
-                  placeholder="e.g., Software Engineer"
-                />
-              </div>
-              <div className="space-y-2">
-                <Label>Company</Label>
-                <Input 
-                  value={formData.company}
-                  onChange={(e) => setFormData({ ...formData, company: e.target.value })}
-                  placeholder="e.g., Tech Corp"
-                />
-              </div>
-            </div>
-            <div className="space-y-2">
-              <Label>Experience Level</Label>
-              <select 
-                className="w-full h-10 px-3 rounded-md border border-input bg-background text-sm"
-                value={formData.experience}
-                onChange={(e) => setFormData({ ...formData, experience: e.target.value })}
-              >
-                <option value="">Select your experience level</option>
-                <option value="beginner">Beginner - Just starting out</option>
-                <option value="intermediate">Intermediate - Some experience</option>
-                <option value="advanced">Advanced - Experienced practitioner</option>
-              </select>
-            </div>
-            <div className="space-y-2">
-              <Label>What do you hope to learn?</Label>
-              <Textarea 
-                value={formData.expectations}
-                onChange={(e) => setFormData({ ...formData, expectations: e.target.value })}
-                placeholder="Share your learning goals..."
-                rows={3}
-              />
-            </div>
-            <Button type="submit" className="w-full" disabled={loading}>
-              {loading ? (
-                <>
-                  <Clock className="h-4 w-4 mr-2 animate-spin" />
-                  Joining...
-                </>
-              ) : (
-                <>
-                  <Rocket className="h-4 w-4 mr-2" />
-                  Join Sprint
-                </>
-              )}
-            </Button>
-          </form>
+          <Button asChild>
+            <Link to={verifyMeetupHref(sprintPath(sprint.title, sprint.id))}>Verify membership</Link>
+          </Button>
         )}
       </DialogContent>
     </Dialog>
@@ -786,7 +690,7 @@ function SprintDetail({ sprint: initialSprint, onBack, defaultTab = 'sessions' }
                     </p>
                   </div>
                   <Button variant="outline" size="sm" className="gap-2 shrink-0">
-                    Form a team
+                    {hackathon.status === 'completed' || hackathon.status === 'judging' ? 'View hackathon' : 'Take part'}
                     <ChevronRight className="h-4 w-4" />
                   </Button>
                 </CardContent>
@@ -1018,6 +922,10 @@ export default function SkillSprint() {
                   and a supportive community. Build real projects and earn points!
                 </p>
               </motion.div>
+
+              {activeSprints.length === 0 && upcomingSprints.length === 0 && (
+                <NextEventNotice className="mb-12" title="Our next sprint isn't announced yet" />
+              )}
 
               {/* Active Sprints */}
               {activeSprints.length > 0 && (

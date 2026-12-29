@@ -180,7 +180,9 @@ function CollegeChampsDashboard() {
       <Card className="glass-card">
         <CardHeader><CardTitle className="text-base">Points Earned Over Time</CardTitle></CardHeader>
         <CardContent>
-          <ChartContainer config={pointsChartConfig} className="h-[300px] w-full">
+          {stats.totalTasksCompleted === 0 ? (
+            <p className="py-12 text-center text-sm text-muted-foreground">No completed tasks yet. This chart counts points from approved college tasks.</p>
+          ) : <ChartContainer config={pointsChartConfig} className="h-[300px] w-full">
             <LineChart data={pointsTrend}>
               <CartesianGrid strokeDasharray="3 3" />
               <XAxis dataKey="label" fontSize={12} tickLine={false} />
@@ -188,7 +190,7 @@ function CollegeChampsDashboard() {
               <ChartTooltip content={<ChartTooltipContent />} />
               <Line type="monotone" dataKey="points" stroke="var(--color-points)" strokeWidth={2} dot={{ r: 4 }} />
             </LineChart>
-          </ChartContainer>
+          </ChartContainer>}
         </CardContent>
       </Card>
 
@@ -213,7 +215,9 @@ function CollegeChampsDashboard() {
         <Card className="glass-card">
           <CardHeader><CardTitle className="text-base">Tasks by Category</CardTitle></CardHeader>
           <CardContent>
-            <ChartContainer config={{}} className="h-[300px] w-full">
+            {taskCategoryData.length === 0 ? (
+              <p className="py-12 text-center text-sm text-muted-foreground">No completed tasks yet.</p>
+            ) : <ChartContainer config={{}} className="h-[300px] w-full">
               <PieChart>
                 <Pie data={taskCategoryData} dataKey="value" nameKey="name" cx="50%" cy="50%" outerRadius={100} label={({ name, value }) => `${name}: ${value}`}>
                   {taskCategoryData.map((_, i) => (
@@ -222,7 +226,7 @@ function CollegeChampsDashboard() {
                 </Pie>
                 <ChartTooltip content={<ChartTooltipContent />} />
               </PieChart>
-            </ChartContainer>
+            </ChartContainer>}
           </CardContent>
         </Card>
       </div>

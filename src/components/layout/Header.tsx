@@ -18,7 +18,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { useAuthLinks } from '@/hooks/useAuthLinks';
 import { getAccess } from '@/lib/access';
 import { cn } from '@/lib/utils';
-import logo from '@/assets/logo.png';
+import logo from '@/assets/logo-header.png';
 
 // Core destinations shown as direct links (stable, rarely changes)
 const primaryNavItems = [
@@ -79,7 +79,9 @@ export function Header() {
 
   const links = useAuthLinks();
   const { isAdmin, canOpenAdmin } = getAccess(user);
-  const isProgramsActive = programItems.some(item => location.pathname === item.path);
+  // A sprint's or hackathon's own page belongs to its program too.
+  const isOpen = (path: string) => location.pathname === path || location.pathname.startsWith(`${path}/`);
+  const isProgramsActive = programItems.some(item => isOpen(item.path));
 
   const linkClass = (active: boolean) =>
     `px-3 py-2 rounded-md text-sm font-medium transition-colors ${active ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground hover:bg-muted'}`;
@@ -88,8 +90,7 @@ export function Header() {
     <div className="container mx-auto flex h-16 items-center justify-between px-4">
       {/* Logo */}
       <Link to="/" className="flex items-center gap-3">
-        <img src={logo} alt="AWS User Group" className="h-10 w-auto" />
-
+        <img src={logo} alt="AWS User Group Madurai" className="h-12 w-auto" />
       </Link>
 
       {/* Desktop Navigation */}
@@ -140,7 +141,7 @@ export function Header() {
                 <ul className="grid w-[420px] gap-1 p-2">
                   {programItems.map(item => {
                     const Icon = item.icon;
-                    const active = location.pathname === item.path;
+                    const active = isOpen(item.path);
                     return (
                       <li key={item.path}>
                         <NavigationMenuLink asChild>
@@ -280,7 +281,7 @@ export function Header() {
         <p className="px-4 pt-3 pb-1 text-xs font-semibold uppercase tracking-wider text-muted-foreground">Programs</p>
         {programItems.map(item => {
           const Icon = item.icon;
-          const active = location.pathname === item.path;
+          const active = isOpen(item.path);
           return (
             <Link key={item.path} to={item.path} onClick={() => setMobileMenuOpen(false)} className={`flex items-center gap-3 px-4 py-3 rounded-md text-sm font-medium transition-colors ${active ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground hover:bg-muted'}`}>
               <Icon className="h-4 w-4 shrink-0" />

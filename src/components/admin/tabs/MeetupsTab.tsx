@@ -174,22 +174,26 @@ function MeetupRowActions({
         </DropdownMenuContent>
       </DropdownMenu>
 
-      {/* Controlled dialogs (mounted with hidden triggers) */}
-      <EditMeetupDialog
-        meetup={meetup}
-        onSuccess={onSuccess}
-        allUsers={allUsers}
-        open={editOpen}
-        onOpenChange={setEditOpen}
-        hideTrigger
-      />
-      <InviteSpeakerDialog
-        meetup={meetup}
-        open={inviteSpeakerOpen}
-        onOpenChange={setInviteSpeakerOpen}
-        onSuccess={onSuccess}
-      />
-      {showAttendance && (
+      {/* Mounted only while open, so each starts from the meetup as it is now */}
+      {editOpen && (
+        <EditMeetupDialog
+          meetup={meetup}
+          onSuccess={onSuccess}
+          allUsers={allUsers}
+          open={editOpen}
+          onOpenChange={setEditOpen}
+          hideTrigger
+        />
+      )}
+      {inviteSpeakerOpen && (
+        <InviteSpeakerDialog
+          meetup={meetup}
+          open={inviteSpeakerOpen}
+          onOpenChange={setInviteSpeakerOpen}
+          onSuccess={onSuccess}
+        />
+      )}
+      {showAttendance && attendanceOpen && (
         <MarkAttendanceDialog
           meetup={meetup}
           onSuccess={onSuccess}
@@ -200,13 +204,15 @@ function MeetupRowActions({
       )}
       {showFeedback && (
         <>
-          <FeedbackSettingsDialog
-            meetup={meetup}
-            onSuccess={onSuccess}
-            open={feedbackSettingsOpen}
-            onOpenChange={setFeedbackSettingsOpen}
-            hideTrigger
-          />
+          {feedbackSettingsOpen && (
+            <FeedbackSettingsDialog
+              meetup={meetup}
+              onSuccess={onSuccess}
+              open={feedbackSettingsOpen}
+              onOpenChange={setFeedbackSettingsOpen}
+              hideTrigger
+            />
+          )}
           <ViewFeedbackDialog
             meetup={meetup}
             open={feedbackListOpen}
@@ -336,15 +342,18 @@ export function MeetupsManagementTab({ allUsers = [] }: { allUsers?: UserType[] 
   const [loadFailed, setLoadFailed] = useState(false);
   const [filterStatus, setFilterStatus] = useState<'all' | 'draft' | 'upcoming' | 'completed'>('all');
   const loadMeetups = async () => {
+    // Once there is a list it stays up while it refreshes. Taking it down
+    // closed the open dialog, with its attendance results or invite link.
+    const refreshing = meetups.length > 0;
     try {
-      setLoading(true);
+      if (!refreshing) setLoading(true);
       const allMeetups = await getMeetups();
       setMeetups(allMeetups);
       setLoadFailed(false);
     } catch (error) {
       console.error('Error loading meetups:', error);
-      toast.error('Failed to load meetups');
-      setLoadFailed(true);
+      toast.error(refreshing ? 'The list could not be refreshed. Reload the page to see the latest.' : 'Failed to load meetups');
+      if (!refreshing) setLoadFailed(true);
     } finally {
       setLoading(false);
     }

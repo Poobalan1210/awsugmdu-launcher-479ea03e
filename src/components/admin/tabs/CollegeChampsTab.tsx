@@ -986,6 +986,7 @@ function CollegeManagementCard({ college, onDelete, onUpdate, allUsers, allTasks
   allUsers: UserType[];
 }) {
   const [expanded, setExpanded] = useState(false);
+  const [showAllPending, setShowAllPending] = useState(false);
   const completedTaskIds = college.completedTasks.map(t => t.taskId);
   // Everyone's default tasks, and the ones given to this college.
   const collegeTasks = allTasks.filter(t => t.isDefault || college.assignedTaskIds?.includes(t.id));
@@ -1103,7 +1104,7 @@ function CollegeManagementCard({ college, onDelete, onUpdate, allUsers, allTasks
                     Pending Tasks ({pendingTasks.length})
                   </h4>
                   <div className="space-y-2">
-                    {pendingTasks.slice(0, 3).map(task => (
+                    {(showAllPending ? pendingTasks : pendingTasks.slice(0, 3)).map(task => (
                       <div key={task.id} className="flex items-center justify-between p-3 rounded-lg bg-muted/30">
                         <div className="flex items-center gap-3">
                           <div className="w-8 h-8 rounded-lg bg-muted flex items-center justify-center text-sm font-medium">
@@ -1123,9 +1124,9 @@ function CollegeManagementCard({ college, onDelete, onUpdate, allUsers, allTasks
                       </div>
                     ))}
                     {pendingTasks.length > 3 && (
-                      <p className="text-xs text-muted-foreground text-center py-2">
-                        +{pendingTasks.length - 3} more pending tasks
-                      </p>
+                      <Button variant="ghost" size="sm" className="w-full" aria-expanded={showAllPending} onClick={() => setShowAllPending(!showAllPending)}>
+                        {showAllPending ? 'Show fewer' : `Show ${pendingTasks.length - 3} more pending tasks`}
+                      </Button>
                     )}
                   </div>
                 </div>

@@ -100,39 +100,43 @@ const handleRequest = async (event) => {
 
       if (method === 'PUT') {
         const body = JSON.parse(event.body);
-        
-        let updateExpr = 'set ';
-        const expAttrNames = {};
-        const expAttrVals = {};
-        let isFirst = true;
-
-        for (const [key, value] of Object.entries(body)) {
-          if (key !== 'id') {
-            if (!isFirst) updateExpr += ', ';
-            updateExpr += `#${key} = :${key}`;
-            expAttrNames[`#${key}`] = key;
-            expAttrVals[`:${key}`] = value;
-            isFirst = false;
-          }
+        const fields = ['title', 'description', 'date', 'points'].filter((f) => body[f] !== undefined);
+        if (!fields.length) return { statusCode: 400, headers, body: JSON.stringify({ message: 'There is nothing to change.' }) };
+        if (body.points !== undefined && !(Number.isInteger(body.points) && body.points >= 0)) {
+          return { statusCode: 400, headers, body: JSON.stringify({ message: 'Points must be a whole number, 0 or more.' }) };
         }
 
-        const result = await docClient.send(new UpdateCommand({
-          TableName: EVENTS_TABLE,
-          Key: { id },
-          UpdateExpression: updateExpr,
-          ExpressionAttributeNames: expAttrNames,
-          ExpressionAttributeValues: expAttrVals,
-          ReturnValues: 'ALL_NEW'
-        }));
-
-        return {
-          statusCode: 200,
-          headers,
-          body: JSON.stringify(result.Attributes)
-        };
+        try {
+          const result = await docClient.send(new UpdateCommand({
+            TableName: EVENTS_TABLE,
+            Key: { id },
+            UpdateExpression: `SET ${fields.map((f) => `#${f} = :${f}`).join(', ')}`,
+            ConditionExpression: 'attribute_exists(id)', // it may have just been deleted
+            ExpressionAttributeNames: Object.fromEntries(fields.map((f) => [`#${f}`, f])),
+            ExpressionAttributeValues: Object.fromEntries(fields.map((f) => [`:${f}`, body[f]])),
+            ReturnValues: 'ALL_NEW'
+          }));
+          return { statusCode: 200, headers, body: JSON.stringify(result.Attributes) };
+        } catch (error) {
+          if (error.name !== 'ConditionalCheckFailedException') throw error;
+          return { statusCode: 404, headers, body: JSON.stringify({ message: 'Event not found' }) };
+        }
       }
 
       if (method === 'DELETE') {
+        // Without the event, nobody could tell what a waiting proof is worth.
+        const proofs = await queryAll(docClient, {
+          TableName: SUBMISSIONS_TABLE,
+          IndexName: 'EventIdIndex',
+          KeyConditionExpression: 'eventId = :eventId',
+          ExpressionAttributeValues: { ':eventId': id }
+        });
+        const waiting = proofs.filter((p) => p.status === 'pending').length;
+        if (waiting) {
+          const message = `${waiting} ${waiting === 1 ? 'proof is' : 'proofs are'} still waiting for this event. Review ${waiting === 1 ? 'it' : 'them'} first.`;
+          return { statusCode: 409, headers, body: JSON.stringify({ message }) };
+        }
+
         await docClient.send(new DeleteCommand({
           TableName: EVENTS_TABLE,
           Key: { id }
@@ -287,6 +291,9 @@ const handleRequest = async (event) => {
 
         // 2. Save the review and the event's points together
         const { Item: awsEvent } = await docClient.send(new GetCommand({ TableName: EVENTS_TABLE, Key: { id: submission.eventId } }));
+        if (status === 'approved' && !awsEvent) {
+          return { statusCode: 409, headers, body: JSON.stringify({ message: 'This event was deleted, so its points are not known. You can only reject this proof.' }) };
+        }
         const points = status === 'approved' ? Number(awsEvent?.points) || 0 : 0;
         const reason = `Attendance approved for ${awsEvent?.title}`;
         const now = new Date().toISOString();

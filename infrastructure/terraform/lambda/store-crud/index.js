@@ -7,7 +7,8 @@ const { SESClient, SendEmailCommand } = require('@aws-sdk/client-ses');
 const { validateCheckout } = require('./shared/checkout');
 const { withAccess } = require('./shared/access');
 const { callerId, callerIsAdmin } = require('./shared/verify-auth');
-const { pointsItems, redeemableOf } = require('./shared/points');
+const { pointsItems, redeemableOf, changePoints } = require('./shared/points');
+const { transact, cancelCodes } = require('./shared/db');
 
 const client = new DynamoDBClient({});
 const docClient = DynamoDBDocumentClient.from(client);
@@ -465,6 +466,7 @@ async function createOrder(data) {
     itemName: data.itemName,
     itemType: data.itemType,
     points: data.points,
+    charged: false, // made by an organiser: no points were taken
     status: 'pending',
     shippingAddress: data.shippingAddress || {},
     createdAt: new Date().toISOString(),
@@ -555,10 +557,77 @@ AWS User Group MDU Team
   return { subject: copy.subject, htmlBody, textBody };
 }
 
+/**
+ * Cancel an order that has not gone out. The points, the stock and the order
+ * are saved together, so a second cancel can't return anything twice. A prize
+ * cost no points, so none come back, and its coupon stays used.
+ */
+async function cancelOrder(id, data) {
+  for (let attempt = 1; ; attempt += 1) {
+    const { Item: order } = await docClient.send(new GetCommand({ TableName: ORDERS_TABLE, Key: { id }, ConsistentRead: true }));
+    if (!order) return respond(404, { message: 'Order not found' });
+    if (order.status === 'cancelled') return respond(409, { message: 'This order is already cancelled.' });
+    if (!['pending', 'processing'].includes(order.status) || order.code) {
+      return respond(409, { message: 'This order has already gone out, so it can no longer be cancelled.' });
+    }
+
+    const now = new Date().toISOString();
+    const refund = order.prizeCode || order.charged === false ? 0 : Number(order.points) || 0;
+    const changes = { status: 'cancelled', updatedAt: now, refundedPoints: refund, ...(data.adminNotes !== undefined && { adminNotes: data.adminNotes }) };
+    const fields = Object.keys(changes);
+    const items = [{ Update: {
+      TableName: ORDERS_TABLE,
+      Key: { id },
+      UpdateExpression: `SET ${fields.map((f) => `#${f} = :${f}`).join(', ')}`,
+      ConditionExpression: '#status = :was',
+      ExpressionAttributeNames: Object.fromEntries(fields.map((f) => [`#${f}`, f])),
+      ExpressionAttributeValues: { ...Object.fromEntries(fields.map((f) => [`:${f}`, changes[f]])), ':was': order.status },
+    } }];
+
+    // Put it back in stock, for items that are counted.
+    if (order.itemType === 'physical') {
+      const { Item: item } = await docClient.send(new GetCommand({ TableName: STORE_ITEMS_TABLE, Key: { id: order.itemId }, ConsistentRead: true }));
+      if (typeof item?.quantity === 'number') {
+        items.push({ Update: {
+          TableName: STORE_ITEMS_TABLE,
+          Key: { id: item.id },
+          UpdateExpression: 'SET #q = :q, #is = :is',
+          ConditionExpression: '#q = :was',
+          ExpressionAttributeNames: { '#q': 'quantity', '#is': 'inStock' },
+          // Sold out only because the last one went: on sale again.
+          ExpressionAttributeValues: { ':q': item.quantity + 1, ':is': item.quantity === 0 ? true : !!item.inStock, ':was': item.quantity },
+        } });
+      }
+    }
+
+    let status = 'no_user';
+    if (refund > 0) {
+      ({ status } = await changePoints(docClient, {
+        userId: order.userId, points: 0, spendable: refund, entryKey: `order-cancelled#${id}`, type: 'spend',
+        reason: `Order cancelled: ${order.itemName}`, now, also: items,
+      }));
+    }
+    // Nothing to give back, or the member deleted their account.
+    if (status === 'no_user') {
+      try {
+        await transact(docClient, items);
+        status = 'done';
+      } catch (error) {
+        if (!cancelCodes(error)?.includes('ConditionalCheckFailed')) throw error;
+        status = 'refused';
+      }
+    }
+    if (status === 'done') return respond(200, { ...order, ...changes });
+    // The order or the stock changed since they were read: look again.
+    if (attempt >= 8) return respond(409, { message: 'This order is being changed by someone else. Try again.' });
+  }
+}
+
 async function updateOrderStatus(id, data) {
   if (!ORDER_STATUSES.includes(data.status)) {
     return respond(400, { message: `Unknown status. Use one of: ${ORDER_STATUSES.join(', ')}.` });
   }
+  if (data.status === 'cancelled') return await cancelOrder(id, data);
 
   const updateExpressions = ['#status = :status', '#updatedAt = :updatedAt'];
   const expressionAttributeNames = {
@@ -568,6 +637,7 @@ async function updateOrderStatus(id, data) {
   };
   const expressionAttributeValues = {
     ':status': data.status,
+    ':cancelled': 'cancelled',
     ':updatedAt': new Date().toISOString()
   };
 
@@ -582,7 +652,8 @@ async function updateOrderStatus(id, data) {
     Key: { id },
     UpdateExpression: `SET ${updateExpressions.join(', ')}`,
     // Without this, a status update for a mistyped id would create a stub order.
-    ConditionExpression: 'attribute_exists(#id)',
+    // A cancelled order's points and stock went back, so it stays cancelled.
+    ConditionExpression: 'attribute_exists(#id) AND #status <> :cancelled',
     ExpressionAttributeNames: expressionAttributeNames,
     ExpressionAttributeValues: expressionAttributeValues,
     ReturnValues: 'ALL_NEW'
@@ -592,8 +663,9 @@ async function updateOrderStatus(id, data) {
   try {
     result = await docClient.send(new UpdateCommand(params));
   } catch (err) {
-    if (err.name === 'ConditionalCheckFailedException') return respond(404, { message: 'Order not found' });
-    throw err;
+    if (err.name !== 'ConditionalCheckFailedException') throw err;
+    const { Item } = await docClient.send(new GetCommand({ TableName: ORDERS_TABLE, Key: { id } }));
+    return Item ? respond(409, { message: 'This order was cancelled.' }) : respond(404, { message: 'Order not found' });
   }
   const order = result.Attributes;
 
@@ -634,6 +706,7 @@ async function assignCodeToOrder(id, data) {
     TableName: ORDERS_TABLE,
     Key: { id },
     UpdateExpression: 'SET #code = :code, #status = :status, #updatedAt = :updatedAt',
+    ConditionExpression: '#status <> :cancelled',
     ExpressionAttributeNames: {
       '#code': 'code',
       '#status': 'status',
@@ -642,12 +715,19 @@ async function assignCodeToOrder(id, data) {
     ExpressionAttributeValues: {
       ':code': data.code,
       ':status': 'completed',
+      ':cancelled': 'cancelled',
       ':updatedAt': new Date().toISOString()
     },
     ReturnValues: 'ALL_NEW'
   };
 
-  const result = await docClient.send(new UpdateCommand(params));
+  let result;
+  try {
+    result = await docClient.send(new UpdateCommand(params));
+  } catch (err) {
+    if (err.name === 'ConditionalCheckFailedException') return respond(409, { message: 'This order was cancelled.' });
+    throw err;
+  }
 
   // Take the code off the item's list, if it is still there
   const order = result.Attributes;

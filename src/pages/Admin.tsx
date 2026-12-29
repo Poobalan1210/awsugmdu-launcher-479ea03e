@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { Suspense, useState, useEffect, useCallback } from 'react';
 import { useSearchParams } from 'react-router-dom';
+import { useQuery } from '@tanstack/react-query';
 import { motion } from 'framer-motion';
 import { Header } from '@/components/layout/Header';
 import { Footer } from '@/components/layout/Footer';
@@ -13,6 +14,8 @@ import { Sprint, User as UserType, Meetup, SpotlightSubmission } from '@/lib/typ
 import { getMeetups } from '@/lib/meetups';
 import { getSpotlightSubmissions } from '@/lib/spotlight';
 import { getSprints } from '@/lib/sprints';
+import { getPendingEventSubmissions } from '@/lib/awsEvents';
+import { getOrders } from '@/lib/store';
 import { getAllUsers } from '@/lib/userProfile';
 import { lazyPage } from '@/lib/lazyPage';
 import { useAuth } from '@/contexts/AuthContext';
@@ -98,13 +101,19 @@ export default function Admin() {
   const [usersFailed, setUsersFailed] = useState(false);
   const [sprints, setSprints] = useState<Sprint[]>([]);
   const [spotlightSubmissions, setSpotlightSubmissions] = useState<SpotlightSubmission[]>([]);
-  const [loadingSpotlight, setLoadingSpotlight] = useState(false);
+  const [loadingSpotlight, setLoadingSpotlight] = useState(true);
+  const [spotlightFailed, setSpotlightFailed] = useState(false);
   
   // Judges get Hackathons for review only: they score submissions but cannot
   // create, edit or delete. Speakers get a read-only Sprints tab.
   const access = getAccess(authUser);
   // Volunteers run sprints and meetups, and review sprint and spotlight submissions.
   const { isAdmin, isTeam } = access;
+
+  // For the counts on their tabs. The tabs keep both up to date.
+  const proofs = useQuery({ queryKey: ['admin-aws-submissions'], queryFn: getPendingEventSubmissions, enabled: isAdmin });
+  const orders = useQuery({ queryKey: ['admin-store-orders'], queryFn: () => getOrders(), enabled: isAdmin });
+  const waitingOrders = (orders.data ?? []).filter((o) => o.status === 'pending' || o.status === 'processing').length;
 
   const groups = ADMIN_GROUPS
     .map((group) => ({ ...group, tabs: group.tabs.filter((tab) => tab.canOpen?.(access) ?? isAdmin) }))
@@ -167,13 +176,13 @@ export default function Admin() {
 
   // Fetch spotlight submissions
   const fetchSpotlightSubmissions = async () => {
-    setLoadingSpotlight(true);
     try {
       const allSpotlight = await getSpotlightSubmissions();
       setSpotlightSubmissions(allSpotlight);
+      setSpotlightFailed(false);
     } catch (error) {
       console.error('Error fetching spotlight submissions:', error);
-      setSpotlightSubmissions([]);
+      setSpotlightFailed(true);
     } finally {
       setLoadingSpotlight(false);
     }
@@ -196,11 +205,16 @@ export default function Admin() {
   const pendingByTab: Record<string, number> = {
     sprints: pendingSubmissions.length,
     spotlight: pendingSpotlights.length,
+    'aws-events': proofs.data?.length ?? 0,
+    store: waitingOrders,
   };
+  // Work to review. Store orders are counted on their own tab.
+  const pendingReviews = pendingSubmissions.length + pendingSpotlights.length + (proofs.data?.length ?? 0);
+  const reviewsUnknown = statsFailed || spotlightFailed || proofs.isError;
   const pendingIn = (group: AdminGroup) => group.tabs.reduce((sum, tab) => sum + (pendingByTab[tab.value] ?? 0), 0);
   const stats = [
-    { label: 'Pending reviews', value: pendingSubmissions.length, color: 'text-primary' },
-    { label: 'Approved', value: approvedCount, color: 'text-green-500' },
+    { label: 'Pending reviews', value: reviewsUnknown ? '–' : pendingReviews, color: 'text-primary' },
+    { label: 'Sprint work approved', value: approvedCount, color: 'text-green-500' },
     { label: 'Total sprints', value: sprints.length, color: 'text-amber-500' },
     { label: 'Total meetups', value: meetups.length, color: 'text-blue-500' },
   ];
@@ -302,6 +316,7 @@ export default function Admin() {
                     approvedSpotlights={approvedSpotlights}
                     rejectedSpotlights={rejectedSpotlights}
                     loading={loadingSpotlight}
+                    failed={spotlightFailed}
                     onRefresh={fetchSpotlightSubmissions}
                     authUser={authUser}
                     canDelete={isAdmin}

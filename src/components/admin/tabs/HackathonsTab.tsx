@@ -43,6 +43,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { SubmissionFormBuilder } from '@/components/shared/SubmissionFormBuilder';
 import { UserSelect, UserMultiSelect, SessionPerson } from '@/components/admin/shared/AdminShared';
 import { confirmAction } from '@/lib/confirm';
+import { LoadFailed } from '@/components/common/LoadFailed';
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -1795,9 +1796,11 @@ export function HackathonsTab({ canManage = true }: { canManage?: boolean }) {
   const [sprints, setSprints] = useState<Sprint[]>([]);
   const [allUsers, setAllUsers] = useState<UserType[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadFailed, setLoadFailed] = useState(false);
 
+  // The list stays up while it refreshes, so a review doesn't close the panel
+  // it was made in.
   const load = useCallback(async () => {
-    setLoading(true);
 
     // Each on its own, so one that fails or is slow doesn't hold up the others.
     // The sprints and members only fill the pickers in the dialogs.
@@ -1805,9 +1808,11 @@ export function HackathonsTab({ canManage = true }: { canManage?: boolean }) {
     getAllUsers().then(setAllUsers).catch((error) => console.error('Failed to load users:', error));
     try {
       setHackathons(await getHackathons());
+      setLoadFailed(false);
     } catch (error) {
       console.error('Failed to load hackathons:', error);
-      toast.error('Could not load hackathons. Is the hackathons API deployed?');
+      toast.error('Could not load hackathons');
+      setLoadFailed(true);
     }
     setLoading(false);
   }, []);
@@ -1835,6 +1840,8 @@ export function HackathonsTab({ canManage = true }: { canManage?: boolean }) {
         <div className="flex items-center justify-center py-16 text-muted-foreground gap-2">
           <Loader2 className="h-5 w-5 animate-spin" />Loading hackathons…
         </div>
+      ) : loadFailed && hackathons.length === 0 ? (
+        <LoadFailed what="The hackathons" onRetry={() => { setLoading(true); load(); }} />
       ) : hackathons.length === 0 ? (
         <Card className="glass-card">
           <CardContent className="p-12 text-center space-y-3">

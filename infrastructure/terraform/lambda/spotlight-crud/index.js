@@ -4,7 +4,7 @@ const { withAccess } = require('./shared/access');
 const { callerId, callerIsAdmin, callerIsTeam, reviewPointsProblem } = require('./shared/verify-auth');
 const { scanAll, queryAll } = require('./shared/db');
 const { authorOf } = require('./shared/people');
-const { saveWithPoints } = require('./shared/points');
+const { saveWithPoints, changePoints } = require('./shared/points');
 
 const client = new DynamoDBClient({ region: process.env.AWS_REGION });
 const docClient = DynamoDBDocumentClient.from(client);
@@ -352,6 +352,11 @@ async function reviewSubmission(id, event) {
 
   const submission = existing.Item;
 
+  // An organiser can correct the points of one already approved.
+  if (submission.status === 'approved' && status === 'approved' && (await callerIsAdmin(event))) {
+    return await correctPoints(submission, points, reviewedBy);
+  }
+
   // Don't allow re-reviewing already reviewed submissions 
   // (unless it's still pending)
   if (submission.status !== 'pending') {
@@ -404,6 +409,48 @@ async function reviewSubmission(id, event) {
   }));
 
   return createResponse(200, { submission: withVisibility(updated.Item) });
+}
+
+/**
+ * Change what an approved submission earned. The member's balances move by the
+ * difference, never below zero. reviewedAt stays: it sets how long the
+ * submission is listed.
+ */
+async function correctPoints(submission, value, reviewedBy) {
+  const { id } = submission;
+  const points = typeof value === 'number' ? value : NaN;
+  if (!Number.isInteger(points) || points < 0) return createResponse(400, { error: 'Points must be a whole number, 0 or more' });
+  const before = Number(submission.points) || 0;
+  if (points === before) return createResponse(200, { submission: withVisibility(submission) });
+
+  const now = new Date().toISOString();
+  const rev = (submission.pointsRev || 0) + 1;
+  const write = { Update: {
+    TableName: SPOTLIGHT_TABLE,
+    Key: { id },
+    UpdateExpression: 'SET points = :points, pointsRev = :rev, updatedAt = :now',
+    // Two corrections at once: only the first is saved.
+    ConditionExpression: `#status = :approved AND ${submission.pointsRev ? 'pointsRev = :was' : 'attribute_not_exists(pointsRev)'}`,
+    ExpressionAttributeNames: { '#status': 'status' },
+    ExpressionAttributeValues: { ':points': points, ':rev': rev, ':now': now, ':approved': 'approved', ...(submission.pointsRev ? { ':was': submission.pointsRev } : {}) },
+  } };
+  const delta = points - before;
+  const reason = `Community Spotlight points changed: ${submission.title}`;
+  const { status } = await changePoints(docClient, {
+    userId: submission.userId,
+    points: delta,
+    clamp: delta < 0,
+    entryKey: `spotlight#${id}#${rev}`,
+    type: 'submission',
+    reason,
+    awardedBy: reviewedBy,
+    activity: delta > 0 ? { type: 'points_awarded', points: delta, reason, pointType: 'submission', awardedBy: reviewedBy, timestamp: now } : undefined,
+    now,
+    also: [write],
+  });
+  if (status === 'no_user') return createResponse(409, { error: 'This member deleted their account, so their points cannot be changed.' });
+  if (status !== 'done') return createResponse(409, { error: 'Someone else just changed this submission. Refresh to see it.' });
+  return createResponse(200, { submission: withVisibility({ ...submission, points, pointsRev: rev, updatedAt: now }) });
 }
 
 // Delete a spotlight submission.

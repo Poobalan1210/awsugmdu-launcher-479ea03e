@@ -148,6 +148,13 @@ export async function addSession(sprintId: string, data: CreateSessionData): Pro
   return response;
 }
 
+export async function updateSession(sprintId: string, sessionId: string, data: Partial<CreateSessionData>): Promise<AddSessionResponse> {
+  return callApi<AddSessionResponse>(`/sprints/${sprintId}/sessions/${sessionId}`, {
+    method: 'PUT',
+    body: JSON.stringify(data),
+  });
+}
+
 export async function deleteSprint(id: string): Promise<{ message: string; id: string }> {
   const response = await callApi<{ message: string; id: string }>(`/sprints/${id}`, {
     method: 'DELETE',

@@ -71,6 +71,7 @@ export function UserSelect({
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
         <Button
+          type="button"
           variant="outline"
           role="combobox"
           aria-expanded={open}
@@ -169,6 +170,7 @@ export function UserMultiSelect({
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
         <Button
+          type="button"
           variant="outline"
           role="combobox"
           aria-expanded={open}
@@ -280,6 +282,7 @@ export function SessionPeopleManager({
                 )}
               </div>
               <Button
+                type="button"
                 variant="ghost"
                 size="sm"
                 onClick={() => removeHost(host.userId!)}
@@ -319,6 +322,7 @@ export function SessionPeopleManager({
                 )}
               </div>
               <Button
+                type="button"
                 variant="ghost"
                 size="sm"
                 onClick={() => removeSpeaker(speaker.userId!)}
@@ -358,6 +362,7 @@ export function SessionPeopleManager({
                 )}
               </div>
               <Button
+                type="button"
                 variant="ghost"
                 size="sm"
                 onClick={() => removeVolunteer(volunteer.userId!)}
@@ -436,6 +441,7 @@ export function MeetupPeopleManager({
                 )}
               </div>
               <Button
+                type="button"
                 variant="ghost"
                 size="sm"
                 onClick={() => removeSpeaker(speaker.userId!)}
@@ -475,6 +481,7 @@ export function MeetupPeopleManager({
                 )}
               </div>
               <Button
+                type="button"
                 variant="ghost"
                 size="sm"
                 onClick={() => removeHost(host.userId!)}
@@ -514,6 +521,7 @@ export function MeetupPeopleManager({
                 )}
               </div>
               <Button
+                type="button"
                 variant="ghost"
                 size="sm"
                 onClick={() => removeVolunteer(volunteer.userId!)}

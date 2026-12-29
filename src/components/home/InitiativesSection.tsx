@@ -1,8 +1,7 @@
 import { Link } from 'react-router-dom';
 import { motion, Variants } from 'framer-motion';
-import { Rocket, GraduationCap, Award, ShoppingBag, ArrowRight, Calendar, Cloud, Sparkles, CalendarDays } from 'lucide-react';
+import { Rocket, GraduationCap, Award, ShoppingBag, ArrowRight, Calendar, Cloud, Sparkles, CalendarDays, Trophy } from 'lucide-react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import { Button } from '@/components/ui/button';
 
 const initiatives = [
   {
@@ -23,6 +22,14 @@ const initiatives = [
     iconColor: 'text-teal-600',
   },
   {
+    title: 'Hackathons',
+    description: 'Build something real on AWS with resources and mentors, on your own or in a team.',
+    icon: Trophy,
+    path: '/hackathons',
+    color: 'from-violet-500/20 to-purple-500/20',
+    iconColor: 'text-violet-600',
+  },
+  {
     title: 'College Champs',
     description: 'Empowering students with cloud skills through workshops, mentorship, and certification support.',
     icon: GraduationCap,
@@ -40,7 +47,7 @@ const initiatives = [
   },
   {
     title: 'Circles',
-    description: 'Study groups, resources, and peer support to help you earn AWS certifications faster.',
+    description: 'Topic channels to learn together, share resources, and follow curated AWS news and jobs.',
     icon: Award,
     path: '/circles',
     color: 'from-amber-500/20 to-yellow-500/20',
@@ -56,7 +63,7 @@ const initiatives = [
   },
   {
     title: 'AWS Events',
-    description: 'Stay updated on official AWS events, conferences, and summits happening near you.',
+    description: 'Attended a Summit, Community Day or re:Invent? Share your proof and earn points.',
     icon: CalendarDays,
     path: '/aws-events',
     color: 'from-orange-500/20 to-amber-500/20',
@@ -122,6 +129,7 @@ export function InitiativesSection() {
             whileHover={{ y: -8, transition: { duration: 0.2 } }}
             className={initiative.highlight ? 'sm:col-span-2 lg:col-span-1' : ''}
           >
+            <Link to={initiative.path} aria-label={initiative.title} className="block h-full rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
             <Card className={`glass-card h-full relative overflow-hidden group ${initiative.highlight ? 'ring-2 ring-primary/20' : ''}`}>
               {/* Gradient background */}
               <div className={`absolute inset-0 bg-gradient-to-br ${initiative.color} opacity-0 group-hover:opacity-100 transition-opacity duration-300`} />
@@ -149,14 +157,13 @@ export function InitiativesSection() {
                 <CardDescription>{initiative.description}</CardDescription>
               </CardHeader>
               <CardContent className="relative z-10">
-                <Button variant="ghost" className="group/btn p-0 h-auto" asChild>
-                  <Link to={initiative.path} className="flex items-center gap-2">
-                    Explore
-                    <ArrowRight className="h-4 w-4 group-hover/btn:translate-x-1 transition-transform" />
-                  </Link>
-                </Button>
+                <span className="flex items-center gap-2 text-sm font-medium">
+                  Explore
+                  <ArrowRight className="h-4 w-4 group-hover:translate-x-1 transition-transform" />
+                </span>
               </CardContent>
             </Card>
+            </Link>
           </motion.div>
         ))}
       </motion.div>

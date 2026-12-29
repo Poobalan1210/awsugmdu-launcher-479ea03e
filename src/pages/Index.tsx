@@ -20,14 +20,14 @@ const Index = () => {
           <InitiativesSection />
         </div>
 
-        {/* Achievements Section */}
-        <div className="container mx-auto px-4 py-16">
-          <AchievementsSection />
-        </div>
-
         {/* Events Section - Full Width */}
         <div className="container mx-auto px-4 py-16">
           <EventsSection />
+        </div>
+
+        {/* Achievements Section */}
+        <div className="container mx-auto px-4 py-16">
+          <AchievementsSection />
         </div>
 
         {/* Leaderboard Section - Full Width */}

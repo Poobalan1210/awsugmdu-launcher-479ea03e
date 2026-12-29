@@ -16,11 +16,18 @@ import { prizeTierById } from '@/lib/campaign';
 import { getStoreItems, redeemStoreItem, SHIPPING_WINDOW, type RedeemRequest, type StoreItem } from '@/lib/store';
 import { toast } from 'sonner';
 
+const WAYS_TO_EARN = [
+  { title: 'Complete a sprint', body: 'Join a monthly skill sprint and submit what you built.', label: 'See the sprints', path: '/skill-sprint' },
+  { title: 'Share your work', body: 'Submit a blog, project or video to the Community Spotlight.', label: 'Share something', path: '/community-spotlight' },
+  { title: 'Attend an AWS event', body: 'Went to a Summit or Community Day? Send your proof.', label: 'Claim event points', path: '/aws-events' },
+];
+
 export default function Store() {
   const { user, refreshUser } = useAuth();
   const links = useAuthLinks();
   const [storeItems, setStoreItems] = useState<StoreItem[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [selectedItem, setSelectedItem] = useState<StoreItem | null>(null);
   // Set when the checkout is a prize claim. Fixed when the dialog opens, so it
   // does not flip to a points checkout as the claimed coupon updates.
@@ -36,11 +43,12 @@ export default function Store() {
   const loadStoreItems = async (quiet = false) => {
     try {
       if (!quiet) setLoading(true);
+      setLoadFailed(false);
       const items = await getStoreItems();
       setStoreItems(items);
     } catch (error) {
       console.error('Failed to load store items:', error);
-      if (!quiet) toast.error('Failed to load store items');
+      if (!quiet) setLoadFailed(true);
     } finally {
       if (!quiet) setLoading(false);
     }
@@ -141,7 +149,7 @@ export default function Store() {
         {/* Products */}
         <section className="py-16 container mx-auto px-4">
           {/* Category Filter */}
-          <div className="mb-6 flex items-center gap-4">
+          {categories.length > 2 && <div className="mb-6 flex flex-wrap items-center gap-4">
             <Label htmlFor="category-filter" className="text-sm font-medium">Filter by Category:</Label>
             <Select value={categoryFilter} onValueChange={setCategoryFilter}>
               <SelectTrigger id="category-filter" className="w-[200px]">
@@ -155,11 +163,18 @@ export default function Store() {
                 ))}
               </SelectContent>
             </Select>
-          </div>
+          </div>}
 
           {loading ? (
             <div className="flex justify-center items-center py-12">
               <Loader2 className="h-8 w-8 animate-spin text-primary" />
+            </div>
+          ) : loadFailed || storeItems.length === 0 ? (
+            <div className="py-12 text-center">
+              <p className="mb-4 text-muted-foreground">
+                {loadFailed ? "The store couldn't be loaded." : 'Nothing in the store right now. New items will show up here.'}
+              </p>
+              {loadFailed && <Button variant="outline" onClick={() => loadStoreItems()}>Try again</Button>}
             </div>
           ) : (
             <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
@@ -207,7 +222,7 @@ export default function Store() {
                           ) : (
                             <div className="flex items-center gap-1 text-primary font-bold">
                               <Coins className="h-4 w-4" />
-                              {item.points}
+                              {item.points.toLocaleString()}
                             </div>
                           )}
                           {isPrize ? (
@@ -249,34 +264,17 @@ export default function Store() {
         <section className="py-16 bg-muted/30">
           <div className="container mx-auto px-4 text-center">
             <h2 className="text-2xl font-bold mb-8">How to Earn Points</h2>
-            <div className="grid gap-6 md:grid-cols-3 max-w-3xl mx-auto">
-              <div className="p-6">
-                <div className="w-12 h-12 rounded-full bg-primary/10 flex items-center justify-center mx-auto mb-4">
-                  <span className="text-xl font-bold text-primary">1</span>
+            <div className="grid gap-6 md:grid-cols-3 max-w-4xl mx-auto">
+              {WAYS_TO_EARN.map(({ title, body, label, path }, index) => (
+                <div key={path} className="p-6">
+                  <div className="w-12 h-12 rounded-full bg-primary/10 flex items-center justify-center mx-auto mb-4">
+                    <span className="text-xl font-bold text-primary">{index + 1}</span>
+                  </div>
+                  <h3 className="font-semibold mb-2">{title}</h3>
+                  <p className="text-sm text-muted-foreground mb-3">{body}</p>
+                  <Link to={path} className="text-sm font-medium text-primary hover:underline">{label}</Link>
                 </div>
-                <h3 className="font-semibold mb-2">Complete Sprints</h3>
-                <p className="text-sm text-muted-foreground">
-                  Participate in monthly skill sprints and submit your work
-                </p>
-              </div>
-              <div className="p-6">
-                <div className="w-12 h-12 rounded-full bg-primary/10 flex items-center justify-center mx-auto mb-4">
-                  <span className="text-xl font-bold text-primary">2</span>
-                </div>
-                <h3 className="font-semibold mb-2">Write Blogs</h3>
-                <p className="text-sm text-muted-foreground">
-                  Share your learning journey through technical blog posts
-                </p>
-              </div>
-              <div className="p-6">
-                <div className="w-12 h-12 rounded-full bg-primary/10 flex items-center justify-center mx-auto mb-4">
-                  <span className="text-xl font-bold text-primary">3</span>
-                </div>
-                <h3 className="font-semibold mb-2">Help Others</h3>
-                <p className="text-sm text-muted-foreground">
-                  Answer questions and support fellow community members
-                </p>
-              </div>
+              ))}
             </div>
           </div>
         </section>

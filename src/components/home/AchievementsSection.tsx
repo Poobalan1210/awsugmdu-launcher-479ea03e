@@ -3,7 +3,7 @@ import { motion, Variants } from 'framer-motion';
 import { Trophy, ArrowRight } from 'lucide-react';
 import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
-import { awards, milestones } from '@/data/achievements';
+import { awards } from '@/data/achievements';
 
 const containerVariants: Variants = {
   hidden: { opacity: 0 },
@@ -36,31 +36,6 @@ export function AchievementsSection() {
           </Link>
         </Button>
       </div>
-
-      {/* Milestone stats */}
-      <motion.div
-        className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6"
-        variants={containerVariants}
-        initial="hidden"
-        whileInView="visible"
-        viewport={{ once: true, margin: '-50px' }}
-      >
-        {milestones.map((stat) => (
-          <motion.div
-            key={stat.id}
-            variants={itemVariants}
-            whileHover={{ scale: 1.04, y: -4 }}
-          >
-            <Card className="glass-card h-full">
-              <CardContent className="p-5 text-center">
-                <stat.icon className="h-6 w-6 mx-auto mb-2 text-primary" />
-                <p className="text-2xl md:text-3xl font-bold">{stat.value}</p>
-                <p className="text-sm text-muted-foreground mt-1">{stat.label}</p>
-              </CardContent>
-            </Card>
-          </motion.div>
-        ))}
-      </motion.div>
 
       {/* Award highlights */}
       <motion.div

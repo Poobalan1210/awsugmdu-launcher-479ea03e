@@ -568,7 +568,7 @@ function SubmissionRequirements({
             <CopyBlock code={socialPostTemplate(repo?.repoUrl)} label="Post template" />
           </div>
         )}
-        {r.id === 'entry_form' && (
+        {r.id === 'entry_form' && !timeLeftToDeadline().passed && (
           <p>
             Due {ENTRY_DEADLINE_IST_LABEL}.{' '}
             <a
@@ -653,7 +653,7 @@ function SubmissionRequirements({
           ))}
         </Accordion>
 
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 pt-5">
+        {!timeLeftToDeadline().passed && <div className="flex flex-wrap items-center gap-x-4 gap-y-2 pt-5">
           <Button asChild size="sm">
             <a href={ENTRY_FORM_URL} target="_blank" rel="noopener noreferrer">
               Open Kiro&apos;s entry form
@@ -663,7 +663,7 @@ function SubmissionRequirements({
           <span className="text-xs text-muted-foreground">
             You submit it yourself on kiro.dev. Due {ENTRY_DEADLINE_IST_LABEL}.
           </span>
-        </div>
+        </div>}
       </Body>
     </Shell>
   );
@@ -1134,13 +1134,18 @@ export default function KiroUniversity() {
               </div>
 
               <h1 className="text-3xl sm:text-5xl font-bold tracking-tight max-w-3xl">
-                Build one project.{' '}
-                <span className="gradient-text">Earn up to {MAX_CREDITS.toLocaleString()} Kiro credits.</span>
+                {challengeOver ? (
+                  <>The challenge has finished. <span className="gradient-text">See how our builders did.</span></>
+                ) : (
+                  <>Build one project.{' '}
+                  <span className="gradient-text">Earn up to {MAX_CREDITS.toLocaleString()} Kiro credits.</span></>
+                )}
               </h1>
 
               <p className="mt-4 text-muted-foreground max-w-2xl text-base sm:text-lg">
-                Kiro University is Kiro&apos;s own challenge. We run it together — one command sets
-                you up, we track your progress, and community swag is on top of whatever Kiro awards.
+                {challengeOver
+                  ? "Kiro University was Kiro's own challenge. We took it on together, with community swag on top of whatever Kiro awards. Your progress and the final standings are below."
+                  : "Kiro University is Kiro's own challenge. We run it together — one command sets you up, we track your progress, and community swag is on top of whatever Kiro awards."}
               </p>
 
               <div className="mt-7 flex flex-wrap items-center gap-3">

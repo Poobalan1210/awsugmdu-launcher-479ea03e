@@ -17,3 +17,9 @@ export function authHref(page: '/login' | '/signup' | '/forgot-password', return
 export function currentPath(): string {
   return `${window.location.pathname}${window.location.search}`;
 }
+
+/** The profile page with the Meetup verification dialog open. Comes back to `returnTo` once verified. */
+export function verifyMeetupHref(returnTo?: string | null): string {
+  const target = safeRedirectPath(returnTo);
+  return `/profile?verify=1${target ? `&next=${encodeURIComponent(target)}` : ''}`;
+}

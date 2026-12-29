@@ -64,13 +64,28 @@ export function Footer() {
               </Link>
             </li>
             <li>
+              <Link to="/hackathons" className="text-sm text-muted-foreground hover:text-primary transition-colors">
+                Hackathons
+              </Link>
+            </li>
+            <li>
               <Link to="/college-champs" className="text-sm text-muted-foreground hover:text-primary transition-colors">
                 College Champs
               </Link>
             </li>
             <li>
+              <Link to="/cloud-clubs" className="text-sm text-muted-foreground hover:text-primary transition-colors">
+                Cloud Clubs
+              </Link>
+            </li>
+            <li>
               <Link to="/circles" className="text-sm text-muted-foreground hover:text-primary transition-colors">
                 Circles
+              </Link>
+            </li>
+            <li>
+              <Link to="/community-spotlight" className="text-sm text-muted-foreground hover:text-primary transition-colors">
+                Community Spotlight
               </Link>
             </li>
             <li>
@@ -125,7 +140,7 @@ export function Footer() {
       </div>
 
       <div className="border-t border-border mt-8 pt-8 text-center text-sm text-muted-foreground">
-        <p>© {new Date().getFullYear()} AWS User Group. All rights reserved.</p>
+        <p>© {new Date().getFullYear()} AWS User Group Madurai. All rights reserved.</p>
       </div>
     </div>
   </footer>;

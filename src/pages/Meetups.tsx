@@ -21,7 +21,8 @@ import { MeetupFeedbackForm } from '@/components/meetups/MeetupFeedbackForm';
 import { Meetup } from '@/lib/types';
 import { format, parseISO } from 'date-fns';
 import { getMeetups, registerForMeetup, getMeetupParticipants, getMeetup, getActiveSpeakers, isEventOpen } from '@/lib/meetups';
-import { authHref } from '@/lib/redirect';
+import { authHref, verifyMeetupHref } from '@/lib/redirect';
+import { formatTime } from '@/lib/formatTime';
 import { NextEventNotice } from '@/components/common/NextEventNotice';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useAuth } from '@/contexts/AuthContext';
@@ -99,7 +100,7 @@ function MeetupCard({ meetup, onSelect }: { meetup: Meetup; onSelect: () => void
             </div>
             <div className="flex items-center gap-2">
               <Clock className="h-4 w-4" />
-              {meetup.time}
+              {formatTime(meetup.time)}
             </div>
             {meetup.location && (
               <div className="flex items-center gap-2">
@@ -245,10 +246,10 @@ function MeetupDetail({ meetup: initialMeetup, onBack }: { meetup: Meetup; onBac
     }
 
     if (!user.meetupVerified) {
-      toast.error('Verification required: Please verify your Meetup membership in your profile first.', {
+      toast.error('Verify your Meetup membership once to register for events.', {
         action: {
           label: 'Verify Now',
-          onClick: () => navigate('/profile')
+          onClick: () => navigate(verifyMeetupHref(`/meetups?id=${meetup.id}`))
         }
       });
       return;
@@ -328,7 +329,7 @@ function MeetupDetail({ meetup: initialMeetup, onBack }: { meetup: Meetup; onBac
                 </div>
                 <div className="flex items-center gap-2">
                   <Clock className="h-4 w-4 text-primary" />
-                  {meetup.time}
+                  {formatTime(meetup.time)}
                   {meetup.duration && ` (${meetup.duration})`}
                 </div>
                 {meetup.location && (
@@ -663,6 +664,12 @@ export default function Meetups() {
                 Join our virtual and in-person events to learn, network, and grow with the AWS community.
               </p>
             </motion.div>
+
+            {meetupId && (
+              <p role="status" className="mb-8 rounded-lg border bg-muted/50 p-4 text-center text-sm text-muted-foreground">
+                We couldn't find that event. It may have been removed. Here are our other events.
+              </p>
+            )}
 
             {nothingUpcoming && <NextEventNotice className="mb-8" />}
 

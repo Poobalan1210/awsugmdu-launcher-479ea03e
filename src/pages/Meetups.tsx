@@ -74,7 +74,7 @@ function MeetupCard({ meetup, onSelect }: { meetup: Meetup; onSelect: () => void
       <Card className="glass-card h-full overflow-hidden cursor-pointer" onClick={onSelect}>
         {meetup.image && (
           <div className="h-64 overflow-hidden bg-muted/20 flex items-center justify-center">
-            <img
+            <img loading="lazy"
               src={meetup.image}
               alt={meetup.title}
               className="w-full h-full object-contain transition-transform duration-300 hover:scale-105"
@@ -486,7 +486,7 @@ function MeetupDetail({ meetup: initialMeetup, onBack }: { meetup: Meetup; onBac
             <Card className="glass-card">
               <CardContent className="p-0">
                 <div className="rounded-xl overflow-hidden bg-muted/20 flex items-center justify-center">
-                  <img
+                  <img loading="lazy"
                     src={meetup.image}
                     alt={meetup.title}
                     className="w-full h-auto object-contain"

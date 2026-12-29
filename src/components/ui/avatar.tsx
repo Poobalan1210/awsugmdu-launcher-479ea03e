@@ -15,18 +15,32 @@ const Avatar = React.forwardRef<
 ));
 Avatar.displayName = AvatarPrimitive.Root.displayName;
 
-const AvatarImage = React.forwardRef<
-  React.ElementRef<typeof AvatarPrimitive.Image>,
-  React.ComponentPropsWithoutRef<typeof AvatarPrimitive.Image>
->(({ className, ...props }, ref) => (
-  <AvatarPrimitive.Image 
-    ref={ref} 
-    className={cn("aspect-square h-full w-full", className)} 
-    loading="lazy"
-    {...props} 
-  />
-));
-AvatarImage.displayName = AvatarPrimitive.Image.displayName;
+/**
+ * The photo, over the fallback. A plain image rather than Radix's, which
+ * downloads every photo on the page at once, even far below the screen.
+ */
+const AvatarImage = React.forwardRef<HTMLImageElement, React.ImgHTMLAttributes<HTMLImageElement>>(
+  ({ src, ...props }, ref) => (src ? <LazyPhoto key={src} ref={ref} src={src} {...props} /> : null),
+);
+AvatarImage.displayName = "AvatarImage";
+
+const LazyPhoto = React.forwardRef<HTMLImageElement, React.ImgHTMLAttributes<HTMLImageElement>>(
+  ({ className, onLoad, alt = "", ...props }, ref) => {
+    const [loaded, setLoaded] = React.useState(false);
+    return (
+      <img
+        ref={ref}
+        alt={alt}
+        loading="lazy"
+        decoding="async"
+        onLoad={(event) => { setLoaded(true); onLoad?.(event); }}
+        className={cn("absolute inset-0 aspect-square h-full w-full", loaded ? "[&+*]:invisible" : "opacity-0", className)}
+        {...props}
+      />
+    );
+  },
+);
+LazyPhoto.displayName = "LazyPhoto";
 
 const AvatarFallback = React.forwardRef<
   React.ElementRef<typeof AvatarPrimitive.Fallback>,

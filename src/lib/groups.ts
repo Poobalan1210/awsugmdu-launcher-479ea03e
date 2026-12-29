@@ -1,7 +1,7 @@
 // Colleges and cloud clubs work the same way: each has a lead, members, tasks to
 // complete, events and points of its own. lib/colleges.ts and lib/cloudClubs.ts
 // are this with each one's address and names.
-import { callApi } from './api';
+import { callApi, readList } from './api';
 
 export interface GroupTask {
   id: string;
@@ -84,7 +84,7 @@ export function groupApi<G extends Group>(base: '/colleges' | '/cloud-clubs', li
     callApi<T>(`${base}${path}`, { method, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
 
   return {
-    list: async (): Promise<G[]> => (await callApi<Record<string, G[]>>(base))[listField] ?? [],
+    list: async (): Promise<G[]> => (await readList<Record<string, G[]>>(base))[listField] ?? [],
     get: (id: string) => callApi<G>(`${base}/${id}`),
     create: (data: Pick<Group, 'id' | 'name' | 'shortName' | 'location'> & Partial<G>) => send('POST', '', data),
     update: (id: string, data: Partial<G>) => send('PUT', `/${id}`, data),
@@ -95,7 +95,7 @@ export function groupApi<G extends Group>(base: '/colleges' | '/cloud-clubs', li
       send('POST', `/${id}/tasks`, { taskId, bonusPoints, taskPoints }),
     assignTasks: (id: string, taskIds: string[]) => send('POST', `/${id}/assign-tasks`, { taskIds }),
 
-    listTasks: async () => (await callApi<{ tasks?: GroupTask[] }>(`${base}/tasks`)).tasks ?? [],
+    listTasks: async () => (await readList<{ tasks?: GroupTask[] }>(`${base}/tasks`)).tasks ?? [],
     createTask: (data: GroupTaskData) => send('POST', '/tasks', data),
     updateTask: (taskId: string, data: GroupTaskData) => send('PUT', `/tasks/${taskId}`, data),
     removeTask: (taskId: string) => send('DELETE', `/tasks/${taskId}`),

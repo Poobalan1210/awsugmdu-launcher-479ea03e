@@ -207,7 +207,7 @@ resource "aws_lambda_function" "hackathons_crud" {
   # A kit download holds GitHub's archive, the renamed copy and the base64
   # response in memory at once, about 25 MB more than other requests. At the
   # default 128 MB this function already peaks around 115 MB.
-  memory_size = 256
+  memory_size = local.api_memory
 
   environment {
     variables = merge(local.lambda_env["hackathons-crud"], {

@@ -205,6 +205,7 @@ resource "aws_api_gateway_method_response" "meetups_id_feedback_options_200" {
     "method.response.header.Access-Control-Allow-Headers" = true
     "method.response.header.Access-Control-Allow-Methods" = true
     "method.response.header.Access-Control-Allow-Origin"  = true
+    "method.response.header.Access-Control-Max-Age"       = true
   }
 }
 
@@ -218,6 +219,7 @@ resource "aws_api_gateway_integration_response" "meetups_id_feedback_options" {
     "method.response.header.Access-Control-Allow-Headers" = "'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token'"
     "method.response.header.Access-Control-Allow-Methods" = "'GET,POST,PUT,PATCH,DELETE,OPTIONS'"
     "method.response.header.Access-Control-Allow-Origin"  = "'*'"
+    "method.response.header.Access-Control-Max-Age"       = "'7200'"
   }
 
   depends_on = [aws_api_gateway_integration.meetups_id_feedback_options_mock]
@@ -244,6 +246,7 @@ resource "aws_api_gateway_method_response" "meetups_id_feedback_me_options_200" 
     "method.response.header.Access-Control-Allow-Headers" = true
     "method.response.header.Access-Control-Allow-Methods" = true
     "method.response.header.Access-Control-Allow-Origin"  = true
+    "method.response.header.Access-Control-Max-Age"       = true
   }
 }
 
@@ -257,6 +260,7 @@ resource "aws_api_gateway_integration_response" "meetups_id_feedback_me_options"
     "method.response.header.Access-Control-Allow-Headers" = "'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token'"
     "method.response.header.Access-Control-Allow-Methods" = "'GET,POST,PUT,PATCH,DELETE,OPTIONS'"
     "method.response.header.Access-Control-Allow-Origin"  = "'*'"
+    "method.response.header.Access-Control-Max-Age"       = "'7200'"
   }
 
   depends_on = [aws_api_gateway_integration.meetups_id_feedback_me_options_mock]
@@ -283,6 +287,7 @@ resource "aws_api_gateway_method_response" "meetups_id_feedback_settings_options
     "method.response.header.Access-Control-Allow-Headers" = true
     "method.response.header.Access-Control-Allow-Methods" = true
     "method.response.header.Access-Control-Allow-Origin"  = true
+    "method.response.header.Access-Control-Max-Age"       = true
   }
 }
 
@@ -296,6 +301,7 @@ resource "aws_api_gateway_integration_response" "meetups_id_feedback_settings_op
     "method.response.header.Access-Control-Allow-Headers" = "'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token'"
     "method.response.header.Access-Control-Allow-Methods" = "'GET,POST,PUT,PATCH,DELETE,OPTIONS'"
     "method.response.header.Access-Control-Allow-Origin"  = "'*'"
+    "method.response.header.Access-Control-Max-Age"       = "'7200'"
   }
 
   depends_on = [aws_api_gateway_integration.meetups_id_feedback_settings_options_mock]

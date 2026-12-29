@@ -387,7 +387,10 @@ function withAccess(lambda, handler) {
       const refused = await check(lambda, event);
       if (refused) return refused;
     }
-    return handler(event, context);
+    const response = await handler(event, context);
+    // Lets the browser remember the answer instead of asking before each request.
+    if (event?.httpMethod === 'OPTIONS' && response?.headers) response.headers = { ...response.headers, 'Access-Control-Max-Age': '7200' };
+    return response;
   });
 }
 

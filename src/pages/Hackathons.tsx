@@ -132,7 +132,7 @@ function HackathonListView() {
                 <Card className="glass-card h-full transition-all group-hover:border-primary/40 group-hover:shadow-lg">
                   {hackathon.bannerImage && (
                     <div className="h-36 w-full overflow-hidden rounded-t-lg">
-                      <img
+                      <img loading="lazy"
                         src={hackathon.bannerImage}
                         alt=""
                         className="h-full w-full object-cover"
@@ -2227,7 +2227,7 @@ function HackathonDetailView({ hackathonId }: { hackathonId: string }) {
         <Card className="glass-card overflow-hidden">
           {hackathon.bannerImage && (
             <div className="h-44 w-full overflow-hidden">
-              <img
+              <img loading="lazy"
                 src={hackathon.bannerImage}
                 alt=""
                 className="h-full w-full object-cover"

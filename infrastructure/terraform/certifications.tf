@@ -49,6 +49,7 @@ resource "aws_lambda_function" "certifications_crud" {
   handler          = "index.handler"
   source_code_hash = data.archive_file.certifications_crud.output_base64sha256
   runtime          = local.node_runtime
+  memory_size      = local.api_memory
   publish          = true
   timeout          = 30
 

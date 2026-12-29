@@ -17,7 +17,7 @@ resource "aws_lambda_function" "user_roles_crud" {
   timeout          = 30
   # Listing or removing roles reads the whole users table (all scan pages).
   # At the default 128 MB it already peaked at 102 MB reading only the first page.
-  memory_size = 256
+  memory_size = local.api_memory
 
   environment {
     variables = local.lambda_env["user-roles-crud"]

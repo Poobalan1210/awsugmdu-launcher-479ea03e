@@ -14,6 +14,10 @@
 locals {
   node_runtime = "nodejs22.x"
 
+  # MB. Lambda gives a function processing power in proportion to its memory,
+  # and at the default 128 every request spent seconds just reading its data.
+  api_memory = 1024
+
   tables = {
     users                  = { env = "USERS_TABLE_NAME", table = aws_dynamodb_table.users }
     points_ledger          = { env = "POINTS_LEDGER_TABLE_NAME", table = aws_dynamodb_table.points_ledger }

@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { useState, useEffect, useCallback } from 'react';
+import { Suspense, useState, useEffect, useCallback } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import { Header } from '@/components/layout/Header';
@@ -14,25 +14,28 @@ import { getMeetups } from '@/lib/meetups';
 import { getSpotlightSubmissions } from '@/lib/spotlight';
 import { getSprints } from '@/lib/sprints';
 import { getAllUsers } from '@/lib/userProfile';
+import { lazyPage } from '@/lib/lazyPage';
 import { useAuth } from '@/contexts/AuthContext';
-import StoreManagement from '@/components/admin/StoreManagement';
-import SocialTab from '@/components/admin/tabs/SocialTab';
-import AchievementsManagement from '@/components/admin/AchievementsManagement';
-import CirclesManagement from '@/components/admin/CirclesManagement';
 import SprintsTab from '@/components/admin/tabs/SprintsTab';
-import AWSEventsTab from '@/components/admin/tabs/AWSEventsTab';
-import HackathonsTab from '@/components/admin/tabs/HackathonsTab';
-import KiroUniversityTab from '@/components/admin/tabs/KiroUniversityTab';
-import BuilderCenterTab from '@/components/admin/tabs/BuilderCenterTab';
 import { AccessDenied } from '@/components/common/AccessDenied';
 import { LoadFailed } from '@/components/common/LoadFailed';
 import { getAccess } from '@/lib/access';
-import { MeetupsManagementTab } from '@/components/admin/tabs/MeetupsTab';
-import { CollegeChampsTab } from '@/components/admin/tabs/CollegeChampsTab';
-import { CloudClubsTab } from '@/components/admin/tabs/CloudClubsTab';
-import { MembersTab } from '@/components/admin/tabs/MembersTab';
-import { BadgesTab } from '@/components/admin/tabs/BadgesTab';
-import { SpotlightManagementTab } from '@/components/admin/tabs/SpotlightTab';
+
+// Each tab's code is downloaded when the tab is opened.
+const StoreManagement = lazyPage(() => import('@/components/admin/StoreManagement'));
+const SocialTab = lazyPage(() => import('@/components/admin/tabs/SocialTab'));
+const AchievementsManagement = lazyPage(() => import('@/components/admin/AchievementsManagement'));
+const CirclesManagement = lazyPage(() => import('@/components/admin/CirclesManagement'));
+const AWSEventsTab = lazyPage(() => import('@/components/admin/tabs/AWSEventsTab'));
+const HackathonsTab = lazyPage(() => import('@/components/admin/tabs/HackathonsTab'));
+const KiroUniversityTab = lazyPage(() => import('@/components/admin/tabs/KiroUniversityTab'));
+const BuilderCenterTab = lazyPage(() => import('@/components/admin/tabs/BuilderCenterTab'));
+const MeetupsManagementTab = lazyPage(() => import('@/components/admin/tabs/MeetupsTab').then((m) => ({ default: m.MeetupsManagementTab })));
+const CollegeChampsTab = lazyPage(() => import('@/components/admin/tabs/CollegeChampsTab').then((m) => ({ default: m.CollegeChampsTab })));
+const CloudClubsTab = lazyPage(() => import('@/components/admin/tabs/CloudClubsTab').then((m) => ({ default: m.CloudClubsTab })));
+const MembersTab = lazyPage(() => import('@/components/admin/tabs/MembersTab').then((m) => ({ default: m.MembersTab })));
+const BadgesTab = lazyPage(() => import('@/components/admin/tabs/BadgesTab').then((m) => ({ default: m.BadgesTab })));
+const SpotlightManagementTab = lazyPage(() => import('@/components/admin/tabs/SpotlightTab').then((m) => ({ default: m.SpotlightManagementTab })));
 
 type AdminAccess = ReturnType<typeof getAccess>;
 
@@ -267,6 +270,7 @@ export default function Admin() {
               </TabsList>
             )}
 
+            <Suspense fallback={<div className="flex justify-center py-12" role="status" aria-label="Loading"><Loader2 className="h-8 w-8 animate-spin text-primary" /></div>}>
             {(isTeam || access.isSpeaker) && (
               <TabsContent value="sprints" className="space-y-6">
                 <SprintsTab canManage={isAdmin} canReview={isTeam} allUsers={allUsers} authUser={authUser} onRefreshStats={isTeam ? fetchSprints : undefined} />
@@ -349,6 +353,7 @@ export default function Admin() {
                 </TabsContent>
               </>
             )}
+            </Suspense>
           </Tabs>
         </motion.div>
       </main>

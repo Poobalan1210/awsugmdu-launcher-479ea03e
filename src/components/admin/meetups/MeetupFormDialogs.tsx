@@ -811,37 +811,14 @@ export function EditMeetupDialog({
   // Load reference data (sprints, circles, colleges, cloud clubs) when dialog opens
   useEffect(() => {
     if (!open) return;
-    (async () => {
-      try {
-        const allSprints = await getSprintSummaries();
-        setSprints(allSprints);
-      } catch (error) {
-        console.error('Error loading sprints:', error);
-      }
-      try {
-        const groups = await listCircles();
-        setCertificationGroups(groups);
-      } catch (error) {
-        console.error('Error loading circles:', error);
-      }
-      try {
-        const { getAllColleges } = await import('@/lib/colleges');
-        setColleges(await getAllColleges());
-      } catch (error) {
-        console.error('Error loading colleges:', error);
-      }
-      try {
-        const { getAllCloudClubs } = await import('@/lib/cloudClubs');
-        setCloudClubs(await getAllCloudClubs());
-      } catch (error) {
-        console.error('Error loading cloud clubs:', error);
-      }
-      try {
-        setHackathons(await getHackathons());
-      } catch (error) {
-        console.error('Error loading hackathons:', error);
-      }
-    })();
+    const load = <T,>(what: string, list: Promise<T>, show: (items: T) => void) => {
+      list.then(show).catch((error) => console.error(`Error loading ${what}:`, error));
+    };
+    load('sprints', getSprintSummaries(), setSprints);
+    load('circles', listCircles(), setCertificationGroups);
+    load('colleges', import('@/lib/colleges').then((m) => m.getAllColleges()), setColleges);
+    load('cloud clubs', import('@/lib/cloudClubs').then((m) => m.getAllCloudClubs()), setCloudClubs);
+    load('hackathons', getHackathons(), setHackathons);
   }, [open]);
 
   const handleSubmit = async (e: React.FormEvent) => {

@@ -90,7 +90,7 @@ resource "aws_lambda_function" "builder_center_crud" {
   # An import of a few thousand rows writes in parallel batches and finishes
   # well inside API Gateway's 29 seconds; member requests take well under one.
   timeout     = 60
-  memory_size = 512
+  memory_size = local.api_memory
 
   environment {
     variables = local.builder_center_env

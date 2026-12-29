@@ -864,7 +864,7 @@ function SprintDetail({ sprint: initialSprint, onBack, defaultTab = 'sessions' }
                           </div>
                           {meetup.image && (
                             <div className="w-32 h-32 rounded-lg overflow-hidden flex-shrink-0">
-                              <img 
+                              <img loading="lazy" 
                                 src={meetup.image} 
                                 alt={meetup.title}
                                 className="w-full h-full object-cover"

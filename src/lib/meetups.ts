@@ -1,5 +1,5 @@
 import { endOfDay, isPast, parseISO } from 'date-fns';
-import { callApi } from './api';
+import { callApi, readList } from './api';
 import { Meetup, MeetupType } from '@/lib/types';
 import type { SocialPlan } from './socialPlan';
 
@@ -69,7 +69,7 @@ export function getActiveSpeakers<T extends { inviteStatus?: string }>(speakers?
 
 export async function getMeetups(status?: 'draft' | 'upcoming' | 'completed' | 'ongoing'): Promise<Meetup[]> {
   const queryParams = status ? `?status=${status}` : '';
-  const response = await callApi<MeetupsResponse>(`/meetups${queryParams}`);
+  const response = await readList<MeetupsResponse>(`/meetups${queryParams}`);
   return response.meetups || [];
 }
 

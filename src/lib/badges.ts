@@ -10,7 +10,7 @@
  *   DELETE /badges/{id}   → delete badge (admin only)
  */
 
-import { callApi } from './api';
+import { callApi, readList } from './api';
 import { Badge, BadgeCriteria } from '@/lib/types';
 
 export interface BadgeListResponse {
@@ -31,7 +31,7 @@ export interface CreateBadgeData {
 
 /** Every badge. Throws if they can't be loaded. */
 export async function getBadges(): Promise<Badge[]> {
-  return (await callApi<BadgeListResponse>('/badges')).badges ?? [];
+  return (await readList<BadgeListResponse>('/badges')).badges ?? [];
 }
 
 /** Create a new badge. Returns the created badge. */

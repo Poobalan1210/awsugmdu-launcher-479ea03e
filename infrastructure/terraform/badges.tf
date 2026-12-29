@@ -120,7 +120,7 @@ resource "aws_lambda_function" "badges_crud" {
   publish          = true
   source_code_hash = data.archive_file.badges_crud.output_base64sha256
   timeout          = 30
-  memory_size      = 256
+  memory_size      = local.api_memory
 
   environment {
     variables = merge(local.lambda_env["badges-crud"], {
@@ -213,11 +213,13 @@ locals {
     "method.response.header.Access-Control-Allow-Headers" = "'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token'"
     "method.response.header.Access-Control-Allow-Methods" = "'GET,POST,PUT,DELETE,OPTIONS'"
     "method.response.header.Access-Control-Allow-Origin"  = "'*'"
+    "method.response.header.Access-Control-Max-Age"       = "'7200'"
   }
   cors_response_params = {
     "method.response.header.Access-Control-Allow-Headers" = true
     "method.response.header.Access-Control-Allow-Methods" = true
     "method.response.header.Access-Control-Allow-Origin"  = true
+    "method.response.header.Access-Control-Max-Age"       = true
   }
 }
 

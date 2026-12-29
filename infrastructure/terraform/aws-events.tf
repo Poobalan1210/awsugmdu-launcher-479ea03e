@@ -78,6 +78,7 @@ resource "aws_lambda_function" "aws_events_crud" {
   role             = aws_iam_role.lambda["aws-events-crud"].arn
   handler          = "index.handler"
   runtime          = local.node_runtime
+  memory_size      = local.api_memory
   publish          = true
   source_code_hash = data.archive_file.aws_events_crud.output_base64sha256
 
@@ -344,6 +345,7 @@ resource "aws_api_gateway_method_response" "aws_events_options_200" {
     "method.response.header.Access-Control-Allow-Headers" = true
     "method.response.header.Access-Control-Allow-Methods" = true
     "method.response.header.Access-Control-Allow-Origin"  = true
+    "method.response.header.Access-Control-Max-Age"       = true
   }
 }
 
@@ -358,6 +360,7 @@ resource "aws_api_gateway_integration_response" "aws_events_options" {
     "method.response.header.Access-Control-Allow-Headers" = "'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token'"
     "method.response.header.Access-Control-Allow-Methods" = "'GET,OPTIONS,POST,PUT,DELETE'"
     "method.response.header.Access-Control-Allow-Origin"  = "'*'"
+    "method.response.header.Access-Control-Max-Age"       = "'7200'"
   }
 
   depends_on = [aws_api_gateway_integration.aws_events_options]

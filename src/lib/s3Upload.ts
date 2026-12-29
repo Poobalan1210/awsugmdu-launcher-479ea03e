@@ -1,4 +1,5 @@
 import { callApi } from './api';
+import { shrinkImage } from './shrinkImage';
 
 export interface PresignedUrlResponse {
   presignedUrl: string;
@@ -13,8 +14,23 @@ export type UploadFolder =
   | 'cloud-club-logos' | 'cloud-club-files' | 'spotlight-images' | 'badge-images' | 'store-email-images'
   | 'achievement-images' | 'submission-files';
 
+/**
+ * Folders whose pictures are shown on the site, and how large they need to be.
+ * Files members hand in as proof or as work are kept exactly as they are.
+ */
+const SHOWN_AT: Partial<Record<UploadFolder, { maxEdge: number; keepTransparency?: boolean }>> = {
+  'profile-photos': { maxEdge: 512 },
+  'spotlight-images': { maxEdge: 1600 },
+  'meetup-posters': { maxEdge: 1600, keepTransparency: true },
+  'meetup-photos': { maxEdge: 2000 },
+  'achievement-images': { maxEdge: 1600, keepTransparency: true },
+  'cloud-club-logos': { maxEdge: 512, keepTransparency: true },
+};
+
 /** Upload a file and return its public address. */
-export async function uploadFileToS3(file: File, bucketType: UploadFolder = 'meetup-posters'): Promise<string> {
+export async function uploadFileToS3(original: File, bucketType: UploadFolder = 'meetup-posters'): Promise<string> {
+  const size = SHOWN_AT[bucketType];
+  const file = size ? await shrinkImage(original, size) : original;
   // The type and size are part of the signed address, so the upload itself
   // must send the same ones. Browsers leave the type empty when unknown.
   const contentType = file.type || 'application/octet-stream';

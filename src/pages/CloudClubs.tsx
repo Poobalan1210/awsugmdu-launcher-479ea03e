@@ -120,7 +120,7 @@ function ClubLeaderboard({ clubs, onSelectClub, tasks }: { clubs: CloudClub[], o
                       : 'bg-gradient-to-br from-teal-500 to-emerald-600 text-white font-bold text-lg'
                   }`}>
                     {club.logo ? (
-                      <img src={club.logo} alt={club.shortName} className="w-full h-full rounded-xl object-cover" />
+                      <img loading="lazy" src={club.logo} alt={club.shortName} className="w-full h-full rounded-xl object-cover" />
                     ) : (
                       club.shortName?.substring(0, 2) || 'NA'
                     )}

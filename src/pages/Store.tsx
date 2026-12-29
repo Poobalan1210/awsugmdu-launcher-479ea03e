@@ -175,7 +175,7 @@ export default function Store() {
                     <CardContent className="p-0">
                       <div className="h-40 bg-gradient-to-br from-purple-500/5 to-blue-500/5 flex items-center justify-center overflow-hidden">
                         {item.image?.startsWith('http') ? (
-                          <img
+                          <img loading="lazy"
                             src={item.image}
                             alt={item.name}
                             className="w-full h-full object-contain p-2"

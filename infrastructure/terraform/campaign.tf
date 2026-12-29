@@ -160,7 +160,7 @@ resource "aws_lambda_function" "campaign_crud" {
   # The sweep makes ~5 GitHub calls per repo, serially. 300s covers a cohort of
   # a few hundred with headroom; API requests finish well inside 30s.
   timeout     = 300
-  memory_size = 512
+  memory_size = local.api_memory
 
   environment {
     variables = merge(local.lambda_env["campaign-crud"], {

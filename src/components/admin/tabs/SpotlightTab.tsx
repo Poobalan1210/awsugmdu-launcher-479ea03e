@@ -89,7 +89,7 @@ export function SpotlightManagementTab({
             {/* Image / Type preview */}
             <div className="lg:w-48 h-32 lg:h-auto flex-shrink-0 relative overflow-hidden bg-muted/30">
               {sub.imageUrl ? (
-                <img src={sub.imageUrl} alt={sub.title} className="w-full h-full object-cover" />
+                <img loading="lazy" src={sub.imageUrl} alt={sub.title} className="w-full h-full object-cover" />
               ) : (
                 <div className="flex items-center justify-center h-full">
                   <Icon className={`h-12 w-12 ${config.color} opacity-40`} />

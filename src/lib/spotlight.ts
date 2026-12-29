@@ -1,4 +1,4 @@
-import { callApi } from './api';
+import { callApi, readList } from './api';
 import { SpotlightSubmission } from '@/lib/types';
 
 /**
@@ -57,7 +57,7 @@ export async function getSpotlightSubmissions(
   if (status) params.set('status', status);
   if (userId) params.set('userId', userId);
   const qs = params.toString();
-  const response = await callApi<SpotlightListResponse>(`/spotlight${qs ? `?${qs}` : ''}`);
+  const response = await readList<SpotlightListResponse>(`/spotlight${qs ? `?${qs}` : ''}`);
   return response.submissions || [];
 }
 

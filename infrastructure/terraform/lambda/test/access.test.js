@@ -113,3 +113,13 @@ test('signed-out visitors, members, volunteers and organisers get no further tha
     assert.ok([403, 404].includes((await handler({ httpMethod: 'GET', path: `/${name}/no/such/route/here`, headers: {} })).statusCode), name);
   }
 });
+
+test('browsers may remember that a request is allowed', async () => {
+  const { withAccess } = require('../shared/access');
+  const handler = withAccess('meetups', async () => ({ statusCode: 200, headers: { 'Access-Control-Allow-Origin': '*' }, body: '' }));
+  const answer = await handler({ httpMethod: 'OPTIONS', path: '/meetups' });
+  assert.equal(answer.headers['Access-Control-Max-Age'], '7200');
+  // API Gateway answers most of these itself: each one sends the header too.
+  const count = (text) => tf.split(text).length - 1;
+  assert.equal(count('"method.response.header.Access-Control-Max-Age"'), count('"method.response.header.Access-Control-Allow-Origin"'));
+});

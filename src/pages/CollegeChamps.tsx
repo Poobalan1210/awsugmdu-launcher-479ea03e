@@ -121,7 +121,7 @@ function CollegeLeaderboard({ colleges, onSelectCollege, tasks }: { colleges: Co
                       : 'bg-gradient-to-br from-primary to-primary/70 text-white font-bold text-lg'
                   }`}>
                     {college.logo ? (
-                      <img src={college.logo} alt={college.shortName} className="w-full h-full rounded-xl object-cover" />
+                      <img loading="lazy" src={college.logo} alt={college.shortName} className="w-full h-full rounded-xl object-cover" />
                     ) : (
                       college.shortName?.substring(0, 2) || 'NA'
                     )}

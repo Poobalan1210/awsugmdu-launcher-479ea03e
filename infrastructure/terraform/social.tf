@@ -85,7 +85,7 @@ resource "aws_lambda_function" "social_crud" {
   runtime          = local.node_runtime
   publish          = true
   timeout          = 30
-  memory_size      = 256
+  memory_size      = local.api_memory
 
   environment {
     variables = merge(local.lambda_env["social-crud"], {

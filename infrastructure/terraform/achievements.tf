@@ -40,6 +40,7 @@ resource "aws_lambda_function" "achievements_crud" {
   role             = aws_iam_role.lambda["achievements-crud"].arn
   handler          = "index.handler"
   runtime          = local.node_runtime
+  memory_size      = local.api_memory
   publish          = true
   timeout          = 30
   source_code_hash = data.archive_file.achievements_crud.output_base64sha256
@@ -188,6 +189,7 @@ resource "aws_api_gateway_method_response" "achievements_options_200" {
     "method.response.header.Access-Control-Allow-Headers" = true
     "method.response.header.Access-Control-Allow-Methods" = true
     "method.response.header.Access-Control-Allow-Origin"  = true
+    "method.response.header.Access-Control-Max-Age"       = true
   }
 }
 
@@ -202,6 +204,7 @@ resource "aws_api_gateway_integration_response" "achievements_options" {
     "method.response.header.Access-Control-Allow-Headers" = "'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token'"
     "method.response.header.Access-Control-Allow-Methods" = "'GET,OPTIONS,POST,PUT,DELETE'"
     "method.response.header.Access-Control-Allow-Origin"  = "'*'"
+    "method.response.header.Access-Control-Max-Age"       = "'7200'"
   }
 
   depends_on = [aws_api_gateway_integration.achievements_options]

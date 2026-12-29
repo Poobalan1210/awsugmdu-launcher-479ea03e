@@ -12,7 +12,7 @@ import { Plus, Edit, Trash2, Loader2, Upload, ChevronDown, ChevronUp, Truck, Map
 import { toast } from 'sonner';
 import { getStoreItems, createStoreItem, updateStoreItem, deleteStoreItem, getOrders, assignCodeToOrder, updateOrderStatus, fulfillmentOf, SHIPPING_WINDOW, type FulfillmentMethod, type StoreItem, type Order } from '@/lib/store';
 import { uploadFileToS3 } from '@/lib/s3Upload';
-import { getUserProfile } from '@/lib/userProfile';
+import { getMembers } from '@/lib/userProfile';
 import { confirmAction } from '@/lib/confirm';
 
 type FulfillmentFilter = 'all' | FulfillmentMethod;
@@ -145,25 +145,16 @@ export default function StoreManagement() {
       
       // Fetch user details for all orders
       const uniqueUserIds = [...new Set(ordersData.map(o => o.userId))];
-      const userDetailsMap: Record<string, { name: string; email: string }> = {};
-      
-      await Promise.all(
-        uniqueUserIds.map(async (userId) => {
-          try {
-            // Signed in as an organiser, so the profile comes back with the
-            // member's email. Without the token it was always left out.
-            const user = await getUserProfile(userId);
-            userDetailsMap[userId] = {
-              name: user.name || 'Unknown User',
-              email: user.email || ''
-            };
-          } catch (error) {
-            console.error(`Failed to fetch user ${userId}:`, error);
-            userDetailsMap[userId] = { name: 'Unknown User', email: '' };
-          }
-        })
+      const userDetailsMap: Record<string, { name: string; email: string }> = Object.fromEntries(
+        uniqueUserIds.map((id) => [id, { name: 'Unknown User', email: '' }]),
       );
-      
+      // The orders are still worth showing if the names can't be loaded.
+      const members = await getMembers(uniqueUserIds).catch((error) => {
+        console.error('Failed to fetch the buyers:', error);
+        return [];
+      });
+      for (const { id, name, email } of members) userDetailsMap[id] = { name: name || 'Unknown User', email: email || '' };
+
       setUserDetails(userDetailsMap);
     } catch (error) {
       console.error('Failed to load data:', error);

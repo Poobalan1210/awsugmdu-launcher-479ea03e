@@ -79,7 +79,7 @@ const SpotlightCard = forwardRef<HTMLDivElement, { item: SpotlightSubmission; on
         {/* Image */}
         <div className={`relative h-48 overflow-hidden bg-gradient-to-br ${config.gradient}`}>
           {item.imageUrl ? (
-            <img
+            <img loading="lazy"
               src={item.imageUrl}
               alt={item.title}
               className="w-full h-full object-cover transition-transform duration-700 group-hover:scale-110"
@@ -352,7 +352,7 @@ function SpotlightFormDialog({
             <div className="flex items-center gap-3">
               {formData.imageUrl ? (
                 <div className="relative group w-full">
-                  <img
+                  <img loading="lazy"
                     src={formData.imageUrl}
                     alt="Cover"
                     className="w-full h-32 object-cover rounded-lg border border-border/50"
@@ -467,7 +467,7 @@ function MySubmissions({
                 className="flex items-center gap-3 min-w-0 text-left flex-1 focus:outline-none"
               >
                 {sub.imageUrl ? (
-                  <img src={sub.imageUrl} alt="" className="h-10 w-10 rounded-md object-cover flex-shrink-0" />
+                  <img loading="lazy" src={sub.imageUrl} alt="" className="h-10 w-10 rounded-md object-cover flex-shrink-0" />
                 ) : (
                   <div className={`h-10 w-10 rounded-md bg-gradient-to-br ${typeConfig[sub.type].gradient} flex items-center justify-center flex-shrink-0`}>
                     {(() => { const I = typeConfig[sub.type].icon; return <I className="h-5 w-5 text-muted-foreground" />; })()}
@@ -634,7 +634,7 @@ function SpotlightDetailDialog({
         {/* Hero image / gradient — fixed */}
         <div className={`relative h-28 sm:h-48 md:h-56 flex-shrink-0 overflow-hidden bg-gradient-to-br ${config.gradient}`}>
           {item.imageUrl ? (
-            <img src={item.imageUrl} alt={item.title} className="w-full h-full object-cover" />
+            <img loading="lazy" src={item.imageUrl} alt={item.title} className="w-full h-full object-cover" />
           ) : (
             <div className="flex items-center justify-center h-full">
               <Icon className={`h-12 w-12 sm:h-20 sm:w-20 ${config.color} opacity-40`} />

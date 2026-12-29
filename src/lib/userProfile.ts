@@ -1,4 +1,4 @@
-import { callApi } from './api';
+import { callApi, readList } from './api';
 import { User } from '@/lib/types';
 import { isOrganiserEmail } from './adminUtils';
 import { matchesSlug } from './profileSlug';
@@ -83,8 +83,8 @@ export function isMeetupVerified(user: Partial<User>): boolean {
 
 type ApiUser = User & { userId?: string; profilePicture?: string };
 
-async function listUsers(query: string): Promise<User[]> {
-  const { users } = await callApi<{ users?: ApiUser[] }>(`/users?${query}`);
+async function listUsers(query: string, read: typeof readList = callApi): Promise<User[]> {
+  const { users } = await read<{ users?: ApiUser[] }>(`/users?${query}`);
   return (users ?? []).map((user) => ({
     ...user,
     id: user.userId || user.id,
@@ -97,7 +97,7 @@ async function listUsers(query: string): Promise<User[]> {
  * Every member, without their point and activity history. For the admin pages;
  * anywhere else, ask for just the members needed with getMembers.
  */
-export const getAllUsers = () => listUsers('view=summary');
+export const getAllUsers = () => listUsers('view=summary', readList);
 
 /** These members, in batches of the 100 the API allows. */
 export async function getMembers(ids: string[]): Promise<User[]> {

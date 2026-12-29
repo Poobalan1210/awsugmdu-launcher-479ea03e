@@ -128,7 +128,7 @@ export default function AWSEventsTab() {
       toast.success(`Submission ${status} successfully!`);
       queryClient.invalidateQueries({ queryKey: ['admin-aws-submissions'] });
     } catch (error) {
-      toast.error('Failed to review submission');
+      toast.error(error instanceof Error ? error.message : 'Failed to review submission');
       console.error(error);
     }
   };

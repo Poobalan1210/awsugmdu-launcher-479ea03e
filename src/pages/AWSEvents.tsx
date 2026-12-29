@@ -11,7 +11,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, Di
 import { Badge } from '@/components/ui/badge';
 import { Calendar, Award, Upload, Loader2, CheckCircle, Clock } from 'lucide-react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { getAWSEvents, submitEventProof, getPendingEventSubmissions } from '@/lib/awsEvents';
+import { getAWSEvents, submitEventProof, getMyEventSubmissions } from '@/lib/awsEvents';
 import { uploadFileToS3 } from '@/lib/s3Upload';
 import { useAuth } from '@/contexts/AuthContext';
 import { authHref } from '@/lib/redirect';
@@ -146,19 +146,17 @@ export default function AWSEvents() {
     queryFn: getAWSEvents,
   });
 
-  // Fetch User's Pending Submissions (to show status)
-  // For simplicity, we just fetch pending to see if they've already submitted recently
-  // A real implementation might fetch all their submissions to show approved/rejected too
-  const { data: pendingSubmissions } = useQuery({
-    queryKey: ['aws-events-pending'],
-    queryFn: getPendingEventSubmissions,
-    enabled: isAuthenticated,
+  const mineKey = ['aws-events-mine', user?.id];
+  const { data: mySubmissions = [], isLoading: loadingMine } = useQuery({
+    queryKey: mineKey,
+    queryFn: getMyEventSubmissions,
+    enabled: !!user,
   });
 
+  // A rejected proof can be followed by a new one, so that comes last.
   const getUserSubmissionStatus = (eventId: string) => {
-    if (!pendingSubmissions || !user) return null;
-    const submission = pendingSubmissions.find(s => s.eventId === eventId && s.userId === user.id);
-    return submission ? submission.status : null;
+    const statuses = mySubmissions.filter((s) => s.eventId === eventId).map((s) => s.status);
+    return (['approved', 'pending', 'rejected'] as const).find((s) => statuses.includes(s)) ?? null;
   };
 
   return (
@@ -217,15 +215,28 @@ export default function AWSEvents() {
                             <Clock className="h-4 w-4" />
                             <span className="text-sm font-medium">Review Pending</span>
                           </div>
+                        ) : status === 'approved' ? (
+                          <div className="bg-green-500/10 border border-green-500/20 text-green-700 rounded-md p-3 flex items-center justify-center gap-2 mt-auto">
+                            <CheckCircle className="h-4 w-4" />
+                            <span className="text-sm font-medium">Attendance approved</span>
+                          </div>
+                        ) : loadingMine ? (
+                          <Button className="w-full mt-4" disabled>
+                            <Loader2 className="h-4 w-4 animate-spin" aria-label="Checking your proofs" />
+                          </Button>
                         ) : (
-                          <SubmitProofDialog 
-                            event={event} 
-                            user={user} 
-                            onSubmitted={(submission) => {
-                              // Only the team may list pending proofs, so keep the member's own one here.
-                              queryClient.setQueryData<AWSEventSubmission[]>(['aws-events-pending'], (list = []) => [submission, ...list]);
-                            }}
-                          />
+                          <>
+                            {status === 'rejected' && (
+                              <p className="text-sm text-muted-foreground">Your last proof wasn't approved. You can send another one.</p>
+                            )}
+                            <SubmitProofDialog
+                              event={event}
+                              user={user}
+                              onSubmitted={(submission) => {
+                                queryClient.setQueryData<AWSEventSubmission[]>(mineKey, (list = []) => [submission, ...list]);
+                              }}
+                            />
+                          </>
                         )
                       ) : (
                         <Button variant="outline" className="w-full mt-auto" asChild>

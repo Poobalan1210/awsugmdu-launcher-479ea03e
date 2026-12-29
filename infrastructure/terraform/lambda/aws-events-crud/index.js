@@ -16,9 +16,28 @@ const SUBMISSIONS_TABLE = process.env.AWS_EVENT_SUBMISSIONS_TABLE_NAME;
 
 const { withAccess } = require('./shared/access');
 const { callerId, callerIsAdmin } = require('./shared/verify-auth');
-const { scanAll, queryAll } = require('./shared/db');
+const { scanAll, queryAll, transact, cancelCodes } = require('./shared/db');
 const { authorOf } = require('./shared/people');
 const { saveWithPoints } = require('./shared/points');
+
+// A member has one proof per event, unless it is rejected. A second row in the
+// submissions table, `held#<eventId>#<userId>`, keeps their place so two
+// requests at once can't both get through. It has no eventId or status, so it
+// is in neither of the indexes reviewers read.
+const heldId = (eventId, userId) => `held#${eventId}#${userId}`;
+const isHeld = (row) => row.id.startsWith('held#');
+const heldRow = ({ id, eventId, userId }) => ({ id: heldId(eventId, userId), userId, submissionId: id });
+
+/** Every proof a member has sent, newest first. */
+async function submissionsOf(userId) {
+  const rows = await queryAll(docClient, {
+    TableName: SUBMISSIONS_TABLE,
+    IndexName: 'UserIdIndex',
+    KeyConditionExpression: 'userId = :userId',
+    ExpressionAttributeValues: { ':userId': userId }
+  });
+  return rows.filter((r) => !isHeld(r)).sort((a, b) => String(b.submittedAt).localeCompare(String(a.submittedAt)));
+}
 
 const headers = {
   'Access-Control-Allow-Origin': '*',
@@ -165,10 +184,19 @@ const handleRequest = async (event) => {
           submittedAt: new Date().toISOString()
         };
 
-        await docClient.send(new PutCommand({
-          TableName: SUBMISSIONS_TABLE,
-          Item: submission
-        }));
+        const alreadySent = { statusCode: 409, headers, body: JSON.stringify({ message: 'A proof for this event has already been sent.' }) };
+        // Proofs from before places were held have no such row.
+        const earlier = await submissionsOf(userId);
+        if (earlier.some((s) => s.eventId === eventId && s.status !== 'rejected')) return alreadySent;
+        try {
+          await transact(docClient, [
+            { Put: { TableName: SUBMISSIONS_TABLE, Item: heldRow(submission), ConditionExpression: 'attribute_not_exists(id)' } },
+            { Put: { TableName: SUBMISSIONS_TABLE, Item: submission } }
+          ]);
+        } catch (error) {
+          if (cancelCodes(error)?.includes('ConditionalCheckFailed')) return alreadySent;
+          throw error;
+        }
 
         return {
           statusCode: 201,
@@ -195,6 +223,11 @@ const handleRequest = async (event) => {
           body: JSON.stringify(pending)
         };
       }
+    }
+
+    // Route: /aws-events/submissions/mine
+    if (resource === '/aws-events/submissions/mine' && method === 'GET') {
+      return { statusCode: 200, headers, body: JSON.stringify(await submissionsOf(callerId(event))) };
     }
 
     // Route: /aws-events/submissions/{id}/review
@@ -225,6 +258,33 @@ const handleRequest = async (event) => {
           return { statusCode: 409, headers, body: JSON.stringify({ message: 'This submission is already approved.' }) };
         }
 
+        // A member is paid once per event, even if they sent several proofs.
+        const heldKey = { id: heldId(submission.eventId, submission.userId) };
+        const { Item: held } = await docClient.send(new GetCommand({ TableName: SUBMISSIONS_TABLE, Key: heldKey, ConsistentRead: true }));
+        const holdsPlace = held?.submissionId === submissionId;
+        const place = [];
+        if (status === 'approved') {
+          const paidBefore = (await submissionsOf(submission.userId))
+            .some((s) => s.id !== submissionId && s.eventId === submission.eventId && s.status === 'approved');
+          if (paidBefore || (held && !holdsPlace)) {
+            return { statusCode: 409, headers, body: JSON.stringify({ message: 'This member has another proof for this event. Reject the one you do not need.' }) };
+          }
+          place.push({ Put: {
+            TableName: SUBMISSIONS_TABLE,
+            Item: heldRow(submission),
+            ConditionExpression: 'attribute_not_exists(id) OR submissionId = :submissionId',
+            ExpressionAttributeValues: { ':submissionId': submissionId }
+          } });
+        } else if (holdsPlace) {
+          // They may send another one.
+          place.push({ Delete: {
+            TableName: SUBMISSIONS_TABLE,
+            Key: heldKey,
+            ConditionExpression: 'submissionId = :submissionId',
+            ExpressionAttributeValues: { ':submissionId': submissionId }
+          } });
+        }
+
         // 2. Save the review and the event's points together
         const { Item: awsEvent } = await docClient.send(new GetCommand({ TableName: EVENTS_TABLE, Key: { id: submission.eventId } }));
         const points = status === 'approved' ? Number(awsEvent?.points) || 0 : 0;
@@ -240,7 +300,7 @@ const handleRequest = async (event) => {
           ExpressionAttributeValues: {
             ':status': status, ':reviewedBy': reviewedBy, ':reviewerName': review.reviewerName, ':reviewedAt': now, ':was': submission.status
           }
-        } }], {
+        } }, ...place], {
           userId: submission.userId,
           points,
           entryKey: `aws-event#${submissionId}`,

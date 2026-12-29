@@ -42,7 +42,7 @@ const SCHEMA = {
   [T.circles]: id({ 'level-index': { hash: 'level' } }),
   [T.feedback]: id({ 'meetupId-index': { hash: 'meetupId' }, 'userId-index': { hash: 'userId' } }),
   [T.colleges]: id(), [T.clubs]: id(), [T.events]: id(), [T.items]: id(), [T.badges]: id(), [T.achievements]: id(),
-  [T.eventSubs]: id({ EventIdIndex: { hash: 'eventId' }, StatusIndex: { hash: 'status' } }),
+  [T.eventSubs]: id({ EventIdIndex: { hash: 'eventId' }, StatusIndex: { hash: 'status' }, UserIdIndex: { hash: 'userId' } }),
   [T.spotlight]: id({ 'status-index': { hash: 'status' }, 'userId-index': { hash: 'userId' } }),
   [T.orders]: id({ 'userId-index': { hash: 'userId' }, 'status-index': { hash: 'status' } }),
   [T.discussions]: id({ 'sprintId-index': { hash: 'sprintId', range: 'createdAt' } }),

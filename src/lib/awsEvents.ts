@@ -34,6 +34,11 @@ export async function submitEventProof(eventId: string, data: { userId: string; 
   });
 }
 
+/** The signed-in member's own proofs, newest first. */
+export async function getMyEventSubmissions(): Promise<AWSEventSubmission[]> {
+  return (await callApi('/aws-events/submissions/mine', { method: 'GET' })) || [];
+}
+
 export async function getPendingEventSubmissions(): Promise<AWSEventSubmission[]> {
   try {
     const data = await callApi('/aws-events/submissions/pending', { method: 'GET' });

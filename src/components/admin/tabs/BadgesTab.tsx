@@ -352,7 +352,7 @@ export function BadgesTab({ allUsers, sprints, meetups }: { allUsers: UserType[]
                                 setNewBadge(prev => ({ ...prev, imageUrl: url }));
                                 toast.success('Image uploaded!');
                               } catch (err: any) {
-                                toast.error('Image upload failed. Please try again or paste a URL directly.');
+                                toast.error(err instanceof Error ? err.message : 'Image upload failed. Please try again or paste a URL directly.');
                                 // Do NOT store a local blob URL — it won't work after the dialog closes
                               } finally {
                                 setBadgeImageUploading(false);

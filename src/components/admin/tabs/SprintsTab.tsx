@@ -622,7 +622,7 @@ function AddSessionDialog({ sprint, onSuccess, allUsers }: { sprint: Sprint; onS
                   try {
                     const imageUrl = await uploadFileToS3(file, 'meetup-posters');
                     setFormData({ ...formData, posterImage: imageUrl });
-                  } catch (error) { toast.error('Upload failed'); }
+                  } catch (error) { toast.error(error instanceof Error ? error.message : 'Upload failed'); }
                   finally { setUploadingImage(false); }
                 }} />
                 <Button type="button" variant="outline" size="icon" onClick={() => fileInputRef.current?.click()} disabled={uploadingImage}>

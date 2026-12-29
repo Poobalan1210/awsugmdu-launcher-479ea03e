@@ -126,8 +126,9 @@ export default function Signup() {
   });
 
 
-  const handlePhotoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+  const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const input = e.target;
+    const file = input.files?.[0];
     if (!file) return;
 
     if (file.size > 5 * 1024 * 1024) {
@@ -139,24 +140,31 @@ export default function Signup() {
       return;
     }
 
-    // Store photo as base64 data URL temporarily
-    // Will upload to S3 after user signs in (in step 5)
-    const reader = new FileReader();
-    reader.onloadend = () => {
-      updateFormData('profilePhoto', reader.result as string);
+    // Checked here, while another photo can still be chosen. It is kept as a
+    // data URL and uploaded once the account exists.
+    try {
+      const { preparePhoto } = await import('@/lib/preparePhoto');
+      const photo = await preparePhoto(file, { maxEdge: 512 });
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result as string);
+        reader.onerror = () => reject(new Error('Failed to read the image file.'));
+        reader.readAsDataURL(photo);
+      });
+      updateFormData('profilePhoto', dataUrl);
       toast({
         title: "Photo selected!",
         description: "Your photo will be uploaded after you complete signup.",
       });
-    };
-    reader.onerror = () => {
+    } catch (error) {
       toast({
-        title: "Error",
-        description: "Failed to read the image file.",
+        title: "Please choose another photo",
+        description: messageOf(error, "This photo could not be used."),
         variant: "destructive",
       });
-    };
-    reader.readAsDataURL(file);
+    } finally {
+      input.value = ''; // so choosing the same file again is noticed
+    }
   };
 
   const updateFormData = (field: keyof OnboardingData, value: string | boolean) => {
@@ -332,7 +340,7 @@ export default function Signup() {
           // Convert base64 to File object
           const response = await fetch(formData.profilePhoto);
           const blob = await response.blob();
-          const file = new File([blob], `profile-${userId}.jpg`, { type: 'image/jpeg' });
+          const file = new File([blob], `profile-${userId}`, { type: blob.type });
           
           // Upload to S3 using presigned URL
           const { uploadFileToS3 } = await import('@/lib/s3Upload');

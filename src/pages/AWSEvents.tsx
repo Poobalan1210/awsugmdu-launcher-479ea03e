@@ -54,7 +54,7 @@ function SubmitProofDialog({ event, user, onSubmitted }: { event: AWSEvent, user
       onSubmitted();
     } catch (error) {
       console.error('Error submitting proof:', error);
-      toast.error('Failed to submit proof. Please try again.');
+      toast.error(error instanceof Error ? error.message : 'Failed to submit proof. Please try again.');
     } finally {
       setIsSubmitting(false);
     }

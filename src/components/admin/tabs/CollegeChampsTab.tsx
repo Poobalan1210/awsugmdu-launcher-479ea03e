@@ -577,7 +577,7 @@ function CreateCollegeDialog({ isOpen, onOpenChange, onSuccess, allUsers = [] }:
       toast.success('Logo uploaded successfully');
     } catch (error) {
       console.error('Error uploading logo:', error);
-      toast.error('Failed to upload logo');
+      toast.error(error instanceof Error ? error.message : 'Failed to upload logo');
     } finally {
       setUploadingLogo(false);
     }

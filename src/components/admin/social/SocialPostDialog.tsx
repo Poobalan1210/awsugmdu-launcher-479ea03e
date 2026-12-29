@@ -199,8 +199,9 @@ export function SocialPostDialog({ post, initialDate, isLead, onChanged, onDelet
     const results = await Promise.allSettled(usable.map((file) => uploadFileToS3(file, 'meetup-posters')));
     const added: SocialImage[] = results.flatMap((r) => (r.status === 'fulfilled' ? [{ url: r.value, alt: '' }] : []));
     if (added.length) setForm((f) => ({ ...f, images: [...f.images, ...added] }));
-    const failures = results.length - added.length;
-    if (failures) throw new Error(`${failures} image${failures > 1 ? 's' : ''} could not be uploaded. Please try again.`);
+    results.forEach((r, i) => {
+      if (r.status === 'rejected') toast.error(`${usable[i].name}: ${r.reason instanceof Error ? r.reason.message : 'could not be uploaded.'}`);
+    });
   });
 
   const setImageAlt = (index: number, alt: string) =>

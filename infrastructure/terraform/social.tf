@@ -67,40 +67,6 @@ resource "aws_dynamodb_table" "social_posts" {
 }
 
 # ------------------------------------------
-# IAM
-# ------------------------------------------
-# The Lambdas share one role, which can already read users and send email.
-resource "aws_iam_role_policy" "lambda_social" {
-  name = "${var.project_name}-lambda-social-policy"
-  role = aws_iam_role.lambda_execution.id
-
-  policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [
-      {
-        Effect = "Allow"
-        Action = [
-          "dynamodb:PutItem",
-          "dynamodb:GetItem",
-          "dynamodb:DeleteItem",
-          "dynamodb:Query",
-        ]
-        Resource = [
-          aws_dynamodb_table.social_posts.arn,
-          "${aws_dynamodb_table.social_posts.arn}/index/*",
-        ]
-      },
-      {
-        # The Rewrite button.
-        Effect   = "Allow"
-        Action   = "lambda:InvokeFunction"
-        Resource = aws_lambda_function.social_agent.arn
-      },
-    ]
-  })
-}
-
-# ------------------------------------------
 # LAMBDA
 # ------------------------------------------
 data "archive_file" "social_crud" {
@@ -113,31 +79,28 @@ data "archive_file" "social_crud" {
 resource "aws_lambda_function" "social_crud" {
   filename         = data.archive_file.social_crud.output_path
   function_name    = "${var.project_name}-social-crud"
-  role             = aws_iam_role.lambda_execution.arn
+  role             = aws_iam_role.lambda["social-crud"].arn
   handler          = "index.handler"
   source_code_hash = data.archive_file.social_crud.output_base64sha256
-  runtime          = "nodejs20.x"
+  runtime          = local.node_runtime
+  publish          = true
   timeout          = 30
-  memory_size      = 256
+  memory_size      = local.api_memory
 
   environment {
-    variables = {
-      SOCIAL_POSTS_TABLE_NAME = aws_dynamodb_table.social_posts.name
+    variables = merge(local.lambda_env["social-crud"], {
       # Writes drafts and rewrites (social-agent.tf)
-      SOCIAL_AGENT_FUNCTION_NAME = aws_lambda_function.social_agent.function_name
-      USERS_TABLE_NAME           = aws_dynamodb_table.users.name
-      ADMIN_EMAILS               = var.admin_emails
-      SES_FROM_EMAIL             = "info@awsugmdu.in"
-      APP_URL                    = "https://www.awsugmdu.in"
-      # Every route verifies the sign-in token's signature, not just reads it.
-      COGNITO_USER_POOL_ID = aws_cognito_user_pool.user_pool.id
-      COGNITO_CLIENT_ID    = aws_cognito_user_pool_client.web_client.id
-    }
+      SOCIAL_AGENT_FUNCTION_NAME = "${aws_lambda_function.social_agent.function_name}:live"
+      SES_FROM_EMAIL             = var.email_from
+      APP_URL                    = var.app_url
+    })
   }
 
   tags = {
     Name = "${var.project_name}-social-crud"
   }
+
+  depends_on = [aws_iam_role_policy.lambda]
 }
 
 resource "aws_cloudwatch_log_group" "social_crud_logs" {
@@ -179,7 +142,7 @@ resource "aws_api_gateway_integration" "social_proxy_any_lambda" {
   http_method             = aws_api_gateway_method.social_proxy_any.http_method
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.social_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["social-crud"].invoke_arn
 }
 
 resource "aws_lambda_permission" "apigw_social" {

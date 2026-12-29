@@ -1,5 +1,5 @@
-import { callApi } from './api';
-import { Sprint, Session, Submission, SubmissionField } from '@/data/mockData';
+import { callApi, readList } from './api';
+import { Sprint, Session, Submission, SubmissionField } from '@/lib/types';
 
 export interface CreateSprintData {
   title: string;
@@ -102,7 +102,7 @@ export interface SubmitWorkResponse {
 
 export async function getSprints(status?: 'upcoming' | 'active' | 'completed'): Promise<Sprint[]> {
   const queryParams = status ? `?status=${status}` : '';
-  const response = await callApi<SprintsResponse>(`/sprints${queryParams}`);
+  const response = await readList<SprintsResponse>(`/sprints${queryParams}`);
   return response.sprints || [];
 }
 
@@ -110,7 +110,7 @@ export type SprintSummary = Omit<Sprint, 'submissions'> & { submissionCount: num
 
 /** Sprints without their submissions, for lists and pickers. */
 export async function getSprintSummaries(): Promise<SprintSummary[]> {
-  const response = await callApi<{ sprints?: (Omit<Sprint, 'submissions'> & Partial<Pick<Sprint, 'submissions'>> & { submissionCount?: number })[] }>(
+  const response = await readList<{ sprints?: (Omit<Sprint, 'submissions'> & Partial<Pick<Sprint, 'submissions'>> & { submissionCount?: number })[] }>(
     '/sprints?view=summary',
   );
   return (response.sprints ?? []).map(({ submissions, ...sprint }) => ({

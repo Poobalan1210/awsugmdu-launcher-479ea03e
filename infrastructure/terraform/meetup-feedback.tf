@@ -64,36 +64,6 @@ resource "aws_dynamodb_table" "meetup_feedback" {
 }
 
 # -----------------------------------------------------
-# IAM: allow meetups-crud Lambda to access the new table
-# (Adds an additional inline policy on the existing role.)
-# -----------------------------------------------------
-resource "aws_iam_role_policy" "lambda_meetup_feedback" {
-  name = "${var.project_name}-lambda-meetup-feedback-policy"
-  role = aws_iam_role.lambda_execution.id
-
-  policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [
-      {
-        Effect = "Allow"
-        Action = [
-          "dynamodb:PutItem",
-          "dynamodb:GetItem",
-          "dynamodb:UpdateItem",
-          "dynamodb:DeleteItem",
-          "dynamodb:Query",
-          "dynamodb:Scan"
-        ]
-        Resource = [
-          aws_dynamodb_table.meetup_feedback.arn,
-          "${aws_dynamodb_table.meetup_feedback.arn}/index/*"
-        ]
-      }
-    ]
-  })
-}
-
-# -----------------------------------------------------
 # API Gateway resources
 # -----------------------------------------------------
 resource "aws_api_gateway_resource" "meetups_id_feedback" {
@@ -181,7 +151,7 @@ resource "aws_api_gateway_integration" "meetups_id_feedback_post_lambda" {
   http_method             = aws_api_gateway_method.meetups_id_feedback_post.http_method
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.meetups_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["meetups-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "meetups_id_feedback_get_lambda" {
@@ -190,7 +160,7 @@ resource "aws_api_gateway_integration" "meetups_id_feedback_get_lambda" {
   http_method             = aws_api_gateway_method.meetups_id_feedback_get.http_method
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.meetups_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["meetups-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "meetups_id_feedback_me_get_lambda" {
@@ -199,7 +169,7 @@ resource "aws_api_gateway_integration" "meetups_id_feedback_me_get_lambda" {
   http_method             = aws_api_gateway_method.meetups_id_feedback_me_get.http_method
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.meetups_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["meetups-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "meetups_id_feedback_settings_patch_lambda" {
@@ -208,7 +178,7 @@ resource "aws_api_gateway_integration" "meetups_id_feedback_settings_patch_lambd
   http_method             = aws_api_gateway_method.meetups_id_feedback_settings_patch.http_method
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.meetups_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["meetups-crud"].invoke_arn
 }
 
 # -----------------------------------------------------
@@ -235,6 +205,7 @@ resource "aws_api_gateway_method_response" "meetups_id_feedback_options_200" {
     "method.response.header.Access-Control-Allow-Headers" = true
     "method.response.header.Access-Control-Allow-Methods" = true
     "method.response.header.Access-Control-Allow-Origin"  = true
+    "method.response.header.Access-Control-Max-Age"       = true
   }
 }
 
@@ -248,6 +219,7 @@ resource "aws_api_gateway_integration_response" "meetups_id_feedback_options" {
     "method.response.header.Access-Control-Allow-Headers" = "'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token'"
     "method.response.header.Access-Control-Allow-Methods" = "'GET,POST,PUT,PATCH,DELETE,OPTIONS'"
     "method.response.header.Access-Control-Allow-Origin"  = "'*'"
+    "method.response.header.Access-Control-Max-Age"       = "'7200'"
   }
 
   depends_on = [aws_api_gateway_integration.meetups_id_feedback_options_mock]
@@ -274,6 +246,7 @@ resource "aws_api_gateway_method_response" "meetups_id_feedback_me_options_200" 
     "method.response.header.Access-Control-Allow-Headers" = true
     "method.response.header.Access-Control-Allow-Methods" = true
     "method.response.header.Access-Control-Allow-Origin"  = true
+    "method.response.header.Access-Control-Max-Age"       = true
   }
 }
 
@@ -287,6 +260,7 @@ resource "aws_api_gateway_integration_response" "meetups_id_feedback_me_options"
     "method.response.header.Access-Control-Allow-Headers" = "'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token'"
     "method.response.header.Access-Control-Allow-Methods" = "'GET,POST,PUT,PATCH,DELETE,OPTIONS'"
     "method.response.header.Access-Control-Allow-Origin"  = "'*'"
+    "method.response.header.Access-Control-Max-Age"       = "'7200'"
   }
 
   depends_on = [aws_api_gateway_integration.meetups_id_feedback_me_options_mock]
@@ -313,6 +287,7 @@ resource "aws_api_gateway_method_response" "meetups_id_feedback_settings_options
     "method.response.header.Access-Control-Allow-Headers" = true
     "method.response.header.Access-Control-Allow-Methods" = true
     "method.response.header.Access-Control-Allow-Origin"  = true
+    "method.response.header.Access-Control-Max-Age"       = true
   }
 }
 
@@ -326,6 +301,7 @@ resource "aws_api_gateway_integration_response" "meetups_id_feedback_settings_op
     "method.response.header.Access-Control-Allow-Headers" = "'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token'"
     "method.response.header.Access-Control-Allow-Methods" = "'GET,POST,PUT,PATCH,DELETE,OPTIONS'"
     "method.response.header.Access-Control-Allow-Origin"  = "'*'"
+    "method.response.header.Access-Control-Max-Age"       = "'7200'"
   }
 
   depends_on = [aws_api_gateway_integration.meetups_id_feedback_settings_options_mock]

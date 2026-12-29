@@ -1,6 +1,7 @@
-import { callApi } from './api';
-import { User } from '@/data/mockData';
+import { callApi, readList } from './api';
+import { User } from '@/lib/types';
 import { isOrganiserEmail } from './adminUtils';
+import { matchesSlug } from './profileSlug';
 
 export interface CreateUserProfileData {
   userId: string;
@@ -71,48 +72,52 @@ export async function updateUserProfile(userId: string, data: Partial<CreateUser
   });
 }
 
-/**
- * Every member, without their point and activity history. For one member's
- * history use getUserProfile.
- */
-export async function getAllUsers(): Promise<User[]> {
-  const response = await callApi('/users?view=summary', {
-    method: 'GET',
-  });
-  
-  let users: any[] = [];
-  
-  // Handle different response formats
-  if (Array.isArray(response)) {
-    users = response;
-  } else if (response && Array.isArray(response.data)) {
-    users = response.data;
-  } else if (response && Array.isArray(response.users)) {
-    users = response.users;
-  } else {
-    console.error('Unexpected API response format:', response);
-    return [];
-  }
-  
-  // Map userId to id for compatibility with frontend User interface
-  return users.map(user => ({
+/** Verified, approved, or given the older signup or Meetup award. */
+export function isMeetupVerified(user: Partial<User>): boolean {
+  return !!user.meetupVerified
+    || user.meetupVerificationStatus === 'approved'
+    || !!user.pointActivities?.some((pa) =>
+      ['signup', 'meetup_verification'].includes(pa.type) || pa.reason?.toLowerCase().includes('meetup'))
+    || isOrganiserEmail(user.email ?? '');
+}
+
+type ApiUser = User & { userId?: string; profilePicture?: string };
+
+async function listUsers(query: string, read: typeof readList = callApi): Promise<User[]> {
+  const { users } = await read<{ users?: ApiUser[] }>(`/users?${query}`);
+  return (users ?? []).map((user) => ({
     ...user,
-    id: user.userId || user.id, // Use userId if available, fallback to id
-    avatar: user.avatar || user.profilePicture, // Also handle avatar/profilePicture
-    // Support legacy verification status (older users with signup bonus)
-    meetupVerified: !!user.meetupVerified || 
-                    user.meetupVerificationStatus === 'approved' || 
-                    (user.pointActivities && user.pointActivities.some(pa => 
-                      pa.type === 'signup' || 
-                      pa.type === 'meetup_verification' ||
-                      pa.reason?.toLowerCase().includes('meetup')
-                    )) || 
-                    isOrganiserEmail(user.email)
+    id: user.userId || user.id,
+    avatar: user.avatar || user.profilePicture,
+    meetupVerified: isMeetupVerified(user),
   }));
 }
 
-/** Shared cache key for the member list, so pages reuse one download. */
-export const memberListQuery = { queryKey: ['all-users'], queryFn: getAllUsers };
+/**
+ * Every member, without their point and activity history. For the admin pages;
+ * anywhere else, ask for just the members needed with getMembers.
+ */
+export const getAllUsers = () => listUsers('view=summary', readList);
+
+/** These members, in batches of the 100 the API allows. */
+export async function getMembers(ids: string[]): Promise<User[]> {
+  const wanted = [...new Set(ids.filter(Boolean))];
+  const batches = Array.from({ length: Math.ceil(wanted.length / 100) }, (_, i) => wanted.slice(i * 100, (i + 1) * 100));
+  const found = await Promise.all(batches.map((batch) => listUsers(`ids=${batch.map(encodeURIComponent).join(',')}`)));
+  return found.flat().filter((user) => wanted.includes(user.id));
+}
+
+export const membersQuery = (ids: string[]) => {
+  const wanted = [...new Set(ids.filter(Boolean))].sort();
+  return { queryKey: ['members', wanted], queryFn: () => getMembers(wanted), staleTime: 60_000 };
+};
+
+/** The full profile behind a /u/ link, or null if there is none. */
+export async function getUserBySlug(slug: string): Promise<User | null> {
+  const users = await listUsers(`slug=${encodeURIComponent(slug)}`);
+  const match = users.find((user) => matchesSlug(slug, user.name, user.id));
+  return match ? { ...(await getUserProfile(match.id)), id: match.id } : null;
+}
 
 export interface LeaderboardEntry {
   id: string;

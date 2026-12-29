@@ -60,53 +60,23 @@ data "archive_file" "colleges_crud" {
 resource "aws_lambda_function" "colleges_crud" {
   filename         = data.archive_file.colleges_crud.output_path
   function_name    = "${var.project_name}-colleges-crud"
-  role             = aws_iam_role.lambda_execution.arn
+  role             = aws_iam_role.lambda["colleges-crud"].arn
   handler          = "index.handler"
   source_code_hash = data.archive_file.colleges_crud.output_base64sha256
-  runtime          = "nodejs20.x"
+  runtime          = local.node_runtime
+  memory_size      = local.api_memory
+  publish          = true
   timeout          = 30
 
   environment {
-    variables = {
-      # Read by verify-auth.js to check sign-in tokens and organiser access.
-      COGNITO_USER_POOL_ID = aws_cognito_user_pool.user_pool.id
-      COGNITO_CLIENT_ID    = aws_cognito_user_pool_client.web_client.id
-      ADMIN_EMAILS         = var.admin_emails
-      COLLEGES_TABLE_NAME  = aws_dynamodb_table.colleges.name
-      USERS_TABLE_NAME     = aws_dynamodb_table.users.name
-    }
+    variables = local.lambda_env["colleges-crud"]
   }
 
   tags = {
     Name = "${var.project_name}-colleges-crud"
   }
-}
 
-# Update Lambda DynamoDB policy to include colleges table
-resource "aws_iam_role_policy" "lambda_colleges_dynamodb" {
-  name = "${var.project_name}-lambda-colleges-dynamodb-policy"
-  role = aws_iam_role.lambda_execution.id
-
-  policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [
-      {
-        Effect = "Allow"
-        Action = [
-          "dynamodb:PutItem",
-          "dynamodb:GetItem",
-          "dynamodb:UpdateItem",
-          "dynamodb:DeleteItem",
-          "dynamodb:Query",
-          "dynamodb:Scan"
-        ]
-        Resource = [
-          aws_dynamodb_table.colleges.arn,
-          "${aws_dynamodb_table.colleges.arn}/index/*"
-        ]
-      }
-    ]
-  })
+  depends_on = [aws_iam_role_policy.lambda]
 }
 
 # API Gateway Resources for Colleges
@@ -274,7 +244,7 @@ resource "aws_api_gateway_integration" "colleges_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.colleges_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["colleges-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "colleges_post_lambda" {
@@ -284,7 +254,7 @@ resource "aws_api_gateway_integration" "colleges_post_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.colleges_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["colleges-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "colleges_options" {
@@ -305,7 +275,7 @@ resource "aws_api_gateway_integration" "colleges_id_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.colleges_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["colleges-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "colleges_id_put_lambda" {
@@ -315,7 +285,7 @@ resource "aws_api_gateway_integration" "colleges_id_put_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.colleges_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["colleges-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "colleges_id_delete_lambda" {
@@ -325,7 +295,7 @@ resource "aws_api_gateway_integration" "colleges_id_delete_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.colleges_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["colleges-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "colleges_id_options" {
@@ -346,7 +316,7 @@ resource "aws_api_gateway_integration" "colleges_id_tasks_post_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.colleges_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["colleges-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "colleges_id_tasks_options" {
@@ -367,7 +337,7 @@ resource "aws_api_gateway_integration" "colleges_id_tasks_taskid_put_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.colleges_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["colleges-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "colleges_id_tasks_taskid_delete_lambda" {
@@ -377,7 +347,7 @@ resource "aws_api_gateway_integration" "colleges_id_tasks_taskid_delete_lambda" 
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.colleges_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["colleges-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "colleges_id_tasks_taskid_options" {
@@ -398,7 +368,7 @@ resource "aws_api_gateway_integration" "colleges_id_events_post_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.colleges_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["colleges-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "colleges_id_events_options" {
@@ -419,7 +389,7 @@ resource "aws_api_gateway_integration" "colleges_id_members_post_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.colleges_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["colleges-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "colleges_id_members_delete_lambda" {
@@ -429,7 +399,7 @@ resource "aws_api_gateway_integration" "colleges_id_members_delete_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.colleges_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["colleges-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "colleges_id_members_options" {
@@ -454,6 +424,7 @@ resource "aws_api_gateway_method_response" "colleges_options_200" {
     "method.response.header.Access-Control-Allow-Headers" = true
     "method.response.header.Access-Control-Allow-Methods" = true
     "method.response.header.Access-Control-Allow-Origin"  = true
+    "method.response.header.Access-Control-Max-Age"       = true
   }
 }
 
@@ -467,6 +438,7 @@ resource "aws_api_gateway_integration_response" "colleges_options" {
     "method.response.header.Access-Control-Allow-Headers" = "'Content-Type,Authorization'"
     "method.response.header.Access-Control-Allow-Methods" = "'GET,POST,PUT,DELETE,OPTIONS'"
     "method.response.header.Access-Control-Allow-Origin"  = "'*'"
+    "method.response.header.Access-Control-Max-Age"       = "'7200'"
   }
 }
 
@@ -480,6 +452,7 @@ resource "aws_api_gateway_method_response" "colleges_id_options_200" {
     "method.response.header.Access-Control-Allow-Headers" = true
     "method.response.header.Access-Control-Allow-Methods" = true
     "method.response.header.Access-Control-Allow-Origin"  = true
+    "method.response.header.Access-Control-Max-Age"       = true
   }
 }
 
@@ -493,6 +466,7 @@ resource "aws_api_gateway_integration_response" "colleges_id_options" {
     "method.response.header.Access-Control-Allow-Headers" = "'Content-Type,Authorization'"
     "method.response.header.Access-Control-Allow-Methods" = "'GET,POST,PUT,DELETE,OPTIONS'"
     "method.response.header.Access-Control-Allow-Origin"  = "'*'"
+    "method.response.header.Access-Control-Max-Age"       = "'7200'"
   }
 }
 
@@ -506,6 +480,7 @@ resource "aws_api_gateway_method_response" "colleges_id_tasks_options_200" {
     "method.response.header.Access-Control-Allow-Headers" = true
     "method.response.header.Access-Control-Allow-Methods" = true
     "method.response.header.Access-Control-Allow-Origin"  = true
+    "method.response.header.Access-Control-Max-Age"       = true
   }
 }
 
@@ -519,6 +494,7 @@ resource "aws_api_gateway_integration_response" "colleges_id_tasks_options" {
     "method.response.header.Access-Control-Allow-Headers" = "'Content-Type,Authorization'"
     "method.response.header.Access-Control-Allow-Methods" = "'POST,OPTIONS'"
     "method.response.header.Access-Control-Allow-Origin"  = "'*'"
+    "method.response.header.Access-Control-Max-Age"       = "'7200'"
   }
 }
 
@@ -532,6 +508,7 @@ resource "aws_api_gateway_method_response" "colleges_id_tasks_taskid_options_200
     "method.response.header.Access-Control-Allow-Headers" = true
     "method.response.header.Access-Control-Allow-Methods" = true
     "method.response.header.Access-Control-Allow-Origin"  = true
+    "method.response.header.Access-Control-Max-Age"       = true
   }
 }
 
@@ -545,6 +522,7 @@ resource "aws_api_gateway_integration_response" "colleges_id_tasks_taskid_option
     "method.response.header.Access-Control-Allow-Headers" = "'Content-Type,Authorization'"
     "method.response.header.Access-Control-Allow-Methods" = "'PUT,DELETE,OPTIONS'"
     "method.response.header.Access-Control-Allow-Origin"  = "'*'"
+    "method.response.header.Access-Control-Max-Age"       = "'7200'"
   }
 }
 
@@ -558,6 +536,7 @@ resource "aws_api_gateway_method_response" "colleges_id_events_options_200" {
     "method.response.header.Access-Control-Allow-Headers" = true
     "method.response.header.Access-Control-Allow-Methods" = true
     "method.response.header.Access-Control-Allow-Origin"  = true
+    "method.response.header.Access-Control-Max-Age"       = true
   }
 }
 
@@ -571,6 +550,7 @@ resource "aws_api_gateway_integration_response" "colleges_id_events_options" {
     "method.response.header.Access-Control-Allow-Headers" = "'Content-Type,Authorization'"
     "method.response.header.Access-Control-Allow-Methods" = "'POST,OPTIONS'"
     "method.response.header.Access-Control-Allow-Origin"  = "'*'"
+    "method.response.header.Access-Control-Max-Age"       = "'7200'"
   }
 }
 
@@ -584,6 +564,7 @@ resource "aws_api_gateway_method_response" "colleges_id_members_options_200" {
     "method.response.header.Access-Control-Allow-Headers" = true
     "method.response.header.Access-Control-Allow-Methods" = true
     "method.response.header.Access-Control-Allow-Origin"  = true
+    "method.response.header.Access-Control-Max-Age"       = true
   }
 }
 
@@ -597,6 +578,7 @@ resource "aws_api_gateway_integration_response" "colleges_id_members_options" {
     "method.response.header.Access-Control-Allow-Headers" = "'Content-Type,Authorization'"
     "method.response.header.Access-Control-Allow-Methods" = "'POST,DELETE,OPTIONS'"
     "method.response.header.Access-Control-Allow-Origin"  = "'*'"
+    "method.response.header.Access-Control-Max-Age"       = "'7200'"
   }
 }
 
@@ -650,7 +632,7 @@ resource "aws_api_gateway_integration" "colleges_id_assign_tasks_post_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.colleges_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["colleges-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "colleges_id_assign_tasks_options" {
@@ -675,6 +657,7 @@ resource "aws_api_gateway_method_response" "colleges_id_assign_tasks_options_200
     "method.response.header.Access-Control-Allow-Headers" = true
     "method.response.header.Access-Control-Allow-Methods" = true
     "method.response.header.Access-Control-Allow-Origin"  = true
+    "method.response.header.Access-Control-Max-Age"       = true
   }
 }
 
@@ -688,6 +671,7 @@ resource "aws_api_gateway_integration_response" "colleges_id_assign_tasks_option
     "method.response.header.Access-Control-Allow-Headers" = "'Content-Type,Authorization'"
     "method.response.header.Access-Control-Allow-Methods" = "'POST,OPTIONS'"
     "method.response.header.Access-Control-Allow-Origin"  = "'*'"
+    "method.response.header.Access-Control-Max-Age"       = "'7200'"
   }
 }
 
@@ -721,7 +705,7 @@ resource "aws_api_gateway_integration" "colleges_id_tasks_taskid_submit_post_lam
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.colleges_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["colleges-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "colleges_id_tasks_taskid_submit_options" {
@@ -745,6 +729,7 @@ resource "aws_api_gateway_method_response" "colleges_id_tasks_taskid_submit_opti
     "method.response.header.Access-Control-Allow-Headers" = true
     "method.response.header.Access-Control-Allow-Methods" = true
     "method.response.header.Access-Control-Allow-Origin"  = true
+    "method.response.header.Access-Control-Max-Age"       = true
   }
 }
 
@@ -758,6 +743,7 @@ resource "aws_api_gateway_integration_response" "colleges_id_tasks_taskid_submit
     "method.response.header.Access-Control-Allow-Headers" = "'Content-Type,Authorization'"
     "method.response.header.Access-Control-Allow-Methods" = "'POST,OPTIONS'"
     "method.response.header.Access-Control-Allow-Origin"  = "'*'"
+    "method.response.header.Access-Control-Max-Age"       = "'7200'"
   }
 }
 
@@ -789,7 +775,7 @@ resource "aws_api_gateway_integration" "colleges_submissions_get_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.colleges_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["colleges-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "colleges_submissions_options" {
@@ -813,6 +799,7 @@ resource "aws_api_gateway_method_response" "colleges_submissions_options_200" {
     "method.response.header.Access-Control-Allow-Headers" = true
     "method.response.header.Access-Control-Allow-Methods" = true
     "method.response.header.Access-Control-Allow-Origin"  = true
+    "method.response.header.Access-Control-Max-Age"       = true
   }
 }
 
@@ -826,6 +813,7 @@ resource "aws_api_gateway_integration_response" "colleges_submissions_options" {
     "method.response.header.Access-Control-Allow-Headers" = "'Content-Type,Authorization'"
     "method.response.header.Access-Control-Allow-Methods" = "'GET,OPTIONS'"
     "method.response.header.Access-Control-Allow-Origin"  = "'*'"
+    "method.response.header.Access-Control-Max-Age"       = "'7200'"
   }
 }
 
@@ -863,7 +851,7 @@ resource "aws_api_gateway_integration" "colleges_submissions_id_review_post_lamb
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.colleges_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["colleges-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "colleges_submissions_id_review_options" {
@@ -887,6 +875,7 @@ resource "aws_api_gateway_method_response" "colleges_submissions_id_review_optio
     "method.response.header.Access-Control-Allow-Headers" = true
     "method.response.header.Access-Control-Allow-Methods" = true
     "method.response.header.Access-Control-Allow-Origin"  = true
+    "method.response.header.Access-Control-Max-Age"       = true
   }
 }
 
@@ -900,6 +889,7 @@ resource "aws_api_gateway_integration_response" "colleges_submissions_id_review_
     "method.response.header.Access-Control-Allow-Headers" = "'Content-Type,Authorization'"
     "method.response.header.Access-Control-Allow-Methods" = "'POST,OPTIONS'"
     "method.response.header.Access-Control-Allow-Origin"  = "'*'"
+    "method.response.header.Access-Control-Max-Age"       = "'7200'"
   }
 }
 
@@ -941,7 +931,7 @@ resource "aws_api_gateway_integration" "colleges_tasks_get_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.colleges_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["colleges-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "colleges_tasks_post_lambda" {
@@ -951,7 +941,7 @@ resource "aws_api_gateway_integration" "colleges_tasks_post_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.colleges_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["colleges-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "colleges_tasks_options" {
@@ -975,6 +965,7 @@ resource "aws_api_gateway_method_response" "colleges_tasks_options_200" {
     "method.response.header.Access-Control-Allow-Headers" = true
     "method.response.header.Access-Control-Allow-Methods" = true
     "method.response.header.Access-Control-Allow-Origin"  = true
+    "method.response.header.Access-Control-Max-Age"       = true
   }
 }
 
@@ -988,6 +979,7 @@ resource "aws_api_gateway_integration_response" "colleges_tasks_options" {
     "method.response.header.Access-Control-Allow-Headers" = "'Content-Type,Authorization'"
     "method.response.header.Access-Control-Allow-Methods" = "'GET,POST,PUT,DELETE,OPTIONS'"
     "method.response.header.Access-Control-Allow-Origin"  = "'*'"
+    "method.response.header.Access-Control-Max-Age"       = "'7200'"
   }
 }
 
@@ -1026,7 +1018,7 @@ resource "aws_api_gateway_integration" "colleges_tasks_id_put_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.colleges_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["colleges-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "colleges_tasks_id_delete_lambda" {
@@ -1036,7 +1028,7 @@ resource "aws_api_gateway_integration" "colleges_tasks_id_delete_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.colleges_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["colleges-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "colleges_tasks_id_options" {
@@ -1060,6 +1052,7 @@ resource "aws_api_gateway_method_response" "colleges_tasks_id_options_200" {
     "method.response.header.Access-Control-Allow-Headers" = true
     "method.response.header.Access-Control-Allow-Methods" = true
     "method.response.header.Access-Control-Allow-Origin"  = true
+    "method.response.header.Access-Control-Max-Age"       = true
   }
 }
 
@@ -1073,5 +1066,6 @@ resource "aws_api_gateway_integration_response" "colleges_tasks_id_options" {
     "method.response.header.Access-Control-Allow-Headers" = "'Content-Type,Authorization'"
     "method.response.header.Access-Control-Allow-Methods" = "'PUT,DELETE,OPTIONS'"
     "method.response.header.Access-Control-Allow-Origin"  = "'*'"
+    "method.response.header.Access-Control-Max-Age"       = "'7200'"
   }
 }

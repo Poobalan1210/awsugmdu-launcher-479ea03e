@@ -1,6 +1,7 @@
 const { DynamoDBClient } = require('@aws-sdk/client-dynamodb');
 const { DynamoDBDocumentClient, PutCommand, GetCommand, UpdateCommand, QueryCommand, DeleteCommand } = require('@aws-sdk/lib-dynamodb');
-const { withVerifiedAuth, callerId, callerIsAdmin } = require('./verify-auth');
+const { withAccess } = require('./shared/access');
+const { callerId, callerIsAdmin } = require('./shared/verify-auth');
 
 const client = new DynamoDBClient({ region: process.env.AWS_REGION });
 const docClient = DynamoDBDocumentClient.from(client);
@@ -557,4 +558,4 @@ async function toggleReplyLike(id, event) {
   return createResponse(200, { discussion: updated.Item, liked: !hasLiked });
 }
 
-exports.handler = withVerifiedAuth(handleRequest);
+exports.handler = withAccess('discussions', handleRequest);

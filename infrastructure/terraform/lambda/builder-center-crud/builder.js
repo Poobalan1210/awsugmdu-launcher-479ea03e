@@ -119,9 +119,9 @@ async function fetchArticle(contentId) {
   return { ...data, status: String(data.status || '').toLowerCase() };
 }
 
-/** One page of the public feed: { articles, cursor }. */
+/** One page of the public feed: { articles, cursor }. The feed allows at most 20 articles a page. */
 async function fetchFeedPage(cursor) {
-  const url = `${FEED_URL}?pageSize=100${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`;
+  const url = `${FEED_URL}?pageSize=20${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`;
   const r = await fetchWithRetry(url);
   if (!r.ok) throw new Error(`Builder Center feed answered ${r.status}`);
   const body = await r.json();

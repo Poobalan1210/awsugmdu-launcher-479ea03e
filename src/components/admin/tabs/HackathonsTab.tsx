@@ -26,7 +26,7 @@ import {
   Hackathon, HackathonPerson, HackathonResource, HackathonResourceType,
   HackathonStatus, HackathonSubmission, HackathonTeam, SubmissionField,
   Sprint, User as UserType,
-} from '@/data/mockData';
+} from '@/lib/types';
 import {
   getHackathons, createHackathon, updateHackathon, deleteHackathon,
   getHackathonTeams, getHackathonSubmissions, reviewHackathonSubmission,
@@ -1799,35 +1799,16 @@ export function HackathonsTab({ canManage = true }: { canManage?: boolean }) {
   const load = useCallback(async () => {
     setLoading(true);
 
-    // Settled independently on purpose. These three come from different APIs, so
-    // a failure in one must not blank the others — with Promise.all, a rejected
-    // getHackathons() (e.g. API not deployed yet) short-circuited the whole
-    // block and left the sprint dropdown and mentor picker empty.
-    const [hackathonsResult, sprintsResult, usersResult] = await Promise.allSettled([
-      getHackathons(),
-      getSprints(),
-      getAllUsers(),
-    ]);
-
-    if (hackathonsResult.status === 'fulfilled') {
-      setHackathons(hackathonsResult.value);
-    } else {
-      console.error('Failed to load hackathons:', hackathonsResult.reason);
+    // Each on its own, so one that fails or is slow doesn't hold up the others.
+    // The sprints and members only fill the pickers in the dialogs.
+    getSprints().then(setSprints).catch((error) => console.error('Failed to load sprints:', error));
+    getAllUsers().then(setAllUsers).catch((error) => console.error('Failed to load users:', error));
+    try {
+      setHackathons(await getHackathons());
+    } catch (error) {
+      console.error('Failed to load hackathons:', error);
       toast.error('Could not load hackathons. Is the hackathons API deployed?');
     }
-
-    if (sprintsResult.status === 'fulfilled') {
-      setSprints(sprintsResult.value);
-    } else {
-      console.error('Failed to load sprints:', sprintsResult.reason);
-    }
-
-    if (usersResult.status === 'fulfilled') {
-      setAllUsers(usersResult.value);
-    } else {
-      console.error('Failed to load users:', usersResult.reason);
-    }
-
     setLoading(false);
   }, []);
 

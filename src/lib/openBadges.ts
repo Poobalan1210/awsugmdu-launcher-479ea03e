@@ -15,7 +15,7 @@
  *  - criteria  → { id: URL } or { narrative: string } (not nested object with both)
  */
 
-import { Badge, User } from '@/data/mockData';
+import { Badge, User } from '@/lib/types';
 import { generateProfileSlug } from '@/lib/profileSlug';
 
 // ─── Constants ────────────────────────────────────────────────────────────────
@@ -204,16 +204,15 @@ export function getBadgeVerificationUrl(badgeId: string, userId: string): string
  */
 export function getLinkedInBadgeUrl(
   badge: Badge,
-  earnedDate: string,
+  earnedDate: string | undefined,
   recipient?: Pick<User, 'id' | 'name'>
 ): string {
-  const date = new Date(earnedDate);
+  const date = earnedDate ? new Date(earnedDate) : null;
   const params = new URLSearchParams({
     startTask: 'CERTIFICATION_NAME',
     name: badge.name,
     organizationName: 'AWS User Group Madurai',
-    issueYear: date.getFullYear().toString(),
-    issueMonth: (date.getMonth() + 1).toString(),
+    ...(date && { issueYear: date.getFullYear().toString(), issueMonth: (date.getMonth() + 1).toString() }),
     certUrl: recipient ? getPublicBadgeUrl(badge, recipient.name, recipient.id) : badgeClassUrl(badge.id),
     certId: recipient ? `${badge.id}-${recipient.id}` : badge.id,
   });

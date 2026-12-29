@@ -3,34 +3,31 @@ data "archive_file" "user_roles_crud" {
   type        = "zip"
   source_dir  = "${path.module}/lambda/user-roles-crud"
   output_path = "${path.module}/lambda/user-roles-crud.zip"
-  excludes    = ["*.zip", "node_modules"]
+  excludes    = ["node_modules", "*.zip"]
 }
 
 resource "aws_lambda_function" "user_roles_crud" {
   filename         = data.archive_file.user_roles_crud.output_path
-  function_name    = "awsug-user-roles-crud"
-  role             = aws_iam_role.lambda_execution.arn
+  function_name    = "${var.project_name}-user-roles-crud"
+  role             = aws_iam_role.lambda["user-roles-crud"].arn
   handler          = "index.handler"
   source_code_hash = data.archive_file.user_roles_crud.output_base64sha256
-  runtime          = "nodejs18.x"
+  runtime          = local.node_runtime
+  publish          = true
   timeout          = 30
   # Listing or removing roles reads the whole users table (all scan pages).
   # At the default 128 MB it already peaked at 102 MB reading only the first page.
-  memory_size = 256
+  memory_size = local.api_memory
 
   environment {
-    variables = {
-      # Read by verify-auth.js to check sign-in tokens and organiser access.
-      COGNITO_USER_POOL_ID = aws_cognito_user_pool.user_pool.id
-      COGNITO_CLIENT_ID    = aws_cognito_user_pool_client.web_client.id
-      ADMIN_EMAILS         = var.admin_emails
-      USERS_TABLE_NAME     = aws_dynamodb_table.users.name
-    }
+    variables = local.lambda_env["user-roles-crud"]
   }
 
   tags = {
-    Name = "awsug-user-roles-crud"
+    Name = "${var.project_name}-user-roles-crud"
   }
+
+  depends_on = [aws_iam_role_policy.lambda]
 }
 
 # API Gateway Resources for User Roles
@@ -124,7 +121,7 @@ resource "aws_api_gateway_integration" "users_roles_get_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.user_roles_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["user-roles-crud"].invoke_arn
 }
 
 # POST /users/roles integration
@@ -135,7 +132,7 @@ resource "aws_api_gateway_integration" "users_roles_post_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.user_roles_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["user-roles-crud"].invoke_arn
 }
 
 # OPTIONS /users/roles integration
@@ -146,7 +143,7 @@ resource "aws_api_gateway_integration" "users_roles_options_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.user_roles_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["user-roles-crud"].invoke_arn
 }
 
 # GET /users/{userId}/roles integration
@@ -157,7 +154,7 @@ resource "aws_api_gateway_integration" "users_id_roles_get_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.user_roles_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["user-roles-crud"].invoke_arn
 }
 
 # OPTIONS /users/{userId}/roles integration
@@ -168,7 +165,7 @@ resource "aws_api_gateway_integration" "users_id_roles_options_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.user_roles_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["user-roles-crud"].invoke_arn
 }
 
 # DELETE /users/roles/{roleId} integration
@@ -179,7 +176,7 @@ resource "aws_api_gateway_integration" "users_roles_id_delete_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.user_roles_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["user-roles-crud"].invoke_arn
 }
 
 # OPTIONS /users/roles/{roleId} integration
@@ -190,7 +187,7 @@ resource "aws_api_gateway_integration" "users_roles_id_options_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.user_roles_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["user-roles-crud"].invoke_arn
 }
 
 # Lambda Permission for API Gateway

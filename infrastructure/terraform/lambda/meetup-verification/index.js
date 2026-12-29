@@ -1,4 +1,7 @@
-exports.handler = async (event) => {
+const { withAccess } = require('./shared/access');
+const { isMembershipUrl } = require('./shared/people');
+
+const handleRequest = async (event) => {
   console.log('Request:', event.httpMethod || event.triggerSource);
   
   // Handle CORS preflight
@@ -32,15 +35,9 @@ exports.handler = async (event) => {
       };
     }
     
-    // TODO: Implement actual Meetup verification logic
-    // This could involve:
-    // 1. Scraping the Meetup profile URL
-    // 2. Using Meetup API (if available)
-    // 3. Checking against a list of verified members
-    
-    // For now, return pending status
-    // In production, implement actual verification
-    const isMember = await verifyMeetupMembership(meetupProfileUrl);
+    // Meetup has no open API to confirm a membership with, so the check is that
+    // the link is a membership page of this group.
+    const isMember = isMembershipUrl(meetupProfileUrl);
     
     return {
       statusCode: 200,
@@ -71,22 +68,4 @@ exports.handler = async (event) => {
   }
 };
 
-async function verifyMeetupMembership(url) {
-  // Validate the URL contains the correct group ID
-  // Group ID for AWS User Group Madurai: 36938462
-  const GROUP_ID = '36938462';
-  
-  // Check if URL contains the group ID
-  if (url && url.includes(`/group/${GROUP_ID}`)) {
-    // URL format is correct and contains the right group ID
-    // For now, we'll accept it as verified
-    // In production, you could:
-    // 1. Scrape the Meetup page to verify membership
-    // 2. Use Meetup API (requires Pro subscription)
-    // 3. Store for manual admin verification
-    return true;
-  }
-  
-  // URL doesn't match the expected group
-  return false;
-}
+exports.handler = withAccess('meetup-verification', handleRequest);

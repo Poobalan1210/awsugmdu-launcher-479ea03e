@@ -12,29 +12,29 @@ data "archive_file" "stats_crud" {
   type        = "zip"
   source_dir  = "${path.module}/lambda/stats-crud"
   output_path = "${path.module}/lambda/stats-crud.zip"
-  excludes    = ["*.zip"]
+  excludes    = ["node_modules", "*.zip"]
 }
 
 resource "aws_lambda_function" "stats_crud" {
   filename         = data.archive_file.stats_crud.output_path
   function_name    = "${var.project_name}-stats-crud"
-  role             = aws_iam_role.lambda_execution.arn
+  role             = aws_iam_role.lambda["stats-crud"].arn
   handler          = "index.handler"
-  runtime          = "nodejs20.x"
+  runtime          = local.node_runtime
+  memory_size      = local.api_memory
+  publish          = true
   source_code_hash = data.archive_file.stats_crud.output_base64sha256
   timeout          = 30
 
   environment {
-    variables = {
-      USERS_TABLE_NAME   = aws_dynamodb_table.users.name
-      MEETUPS_TABLE_NAME = aws_dynamodb_table.meetups.name
-      SPRINTS_TABLE_NAME = aws_dynamodb_table.sprints.name
-    }
+    variables = local.lambda_env["stats-crud"]
   }
 
   tags = {
     Name = "${var.project_name}-stats-crud"
   }
+
+  depends_on = [aws_iam_role_policy.lambda]
 }
 
 resource "aws_cloudwatch_log_group" "stats_crud_logs" {
@@ -80,7 +80,7 @@ resource "aws_api_gateway_integration" "stats_get_lambda" {
   http_method             = aws_api_gateway_method.stats_get.http_method
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.stats_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["stats-crud"].invoke_arn
 }
 
 # CORS preflight via MOCK integration
@@ -105,6 +105,7 @@ resource "aws_api_gateway_method_response" "stats_options_200" {
     "method.response.header.Access-Control-Allow-Headers" = true
     "method.response.header.Access-Control-Allow-Methods" = true
     "method.response.header.Access-Control-Allow-Origin"  = true
+    "method.response.header.Access-Control-Max-Age"       = true
   }
 }
 
@@ -118,6 +119,7 @@ resource "aws_api_gateway_integration_response" "stats_options" {
     "method.response.header.Access-Control-Allow-Headers" = "'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token'"
     "method.response.header.Access-Control-Allow-Methods" = "'GET,OPTIONS'"
     "method.response.header.Access-Control-Allow-Origin"  = "'*'"
+    "method.response.header.Access-Control-Max-Age"       = "'7200'"
   }
 
   depends_on = [aws_api_gateway_integration.stats_options]

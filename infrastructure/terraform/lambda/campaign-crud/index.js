@@ -42,7 +42,9 @@ const { sendEmail, renderEmail, APP_URL } = require('./shared/email');
 // Mirrored from lambda/shared/checkout.js by deploy.sh — edit the master copy.
 // The store's own checkout uses the same checks.
 const { validateCheckout } = require('./shared/checkout');
-const { withVerifiedAuth } = require('./verify-auth');
+const { withAccess } = require('./shared/access');
+const { callerId, callerIsAdmin } = require('./shared/verify-auth');
+const { pointsItems } = require('./shared/points');
 
 const client = new DynamoDBClient({});
 const docClient = DynamoDBDocumentClient.from(client);
@@ -58,10 +60,6 @@ const ORDERS_TABLE = process.env.ORDERS_TABLE_NAME || 'awsug-orders';
 const COLLEGES_TABLE = process.env.COLLEGES_TABLE_NAME || 'awsug-colleges';
 const CLOUD_CLUBS_TABLE = process.env.CLOUD_CLUBS_TABLE_NAME || 'awsug-cloud_clubs';
 const GITHUB_TOKEN = process.env.GITHUB_TOKEN || '';
-const ADMIN_EMAILS = (process.env.ADMIN_EMAILS || '')
-  .split(',')
-  .map((s) => s.trim().toLowerCase())
-  .filter(Boolean);
 
 // ── Challenge constants ───────────────────────────────────────────
 // 21 Sep 2026 09:00 PT. September is PDT (UTC-7), so 16:00Z. One definition,
@@ -217,109 +215,13 @@ function isReservedId(id) {
   return String(id).startsWith('__');
 }
 
-// ── Verified sign-in, for routes that return other members' data ──
-// withVerifiedAuth (verify-auth.js) now drops any token that fails this same
-// check before the handler runs, so extractUserId and isAdmin only see genuine
-// tokens. The routes below kept their own verification as well.
-const COGNITO_USER_POOL_ID = process.env.COGNITO_USER_POOL_ID || '';
-const COGNITO_CLIENT_ID = process.env.COGNITO_CLIENT_ID || '';
-const COGNITO_ISSUER = COGNITO_USER_POOL_ID
-  ? `https://cognito-idp.${COGNITO_USER_POOL_ID.split('_')[0]}.amazonaws.com/${COGNITO_USER_POOL_ID}`
-  : '';
-const JWKS_REFETCH_MS = 60 * 1000;
-let jwksCache = null; // { keys, fetchedAt }
+// ── Sign-in ───────────────────────────────────────────────────────
+// withAccess verifies the token before the handler runs.
 
-async function cognitoSigningKey(kid) {
-  const find = () => (jwksCache ? jwksCache.keys.find((k) => k.kid === kid) : null) || null;
-  let key = find();
-  // An unknown key id usually means Cognito rotated its keys. Refetch, but at
-  // most once a minute, so junk tokens cannot make us hammer the endpoint.
-  if (!key && (!jwksCache || Date.now() - jwksCache.fetchedAt > JWKS_REFETCH_MS)) {
-    const r = await fetch(`${COGNITO_ISSUER}/.well-known/jwks.json`);
-    if (!r.ok) return null;
-    const body = await r.json();
-    jwksCache = { keys: Array.isArray(body?.keys) ? body.keys : [], fetchedAt: Date.now() };
-    key = find();
-  }
-  return key;
-}
-
-/** Claims of a genuine, unexpired ID token from this site's user pool, or null. */
-async function verifyIdToken(authHeader) {
-  if (!COGNITO_ISSUER || !COGNITO_CLIENT_ID) return null;
-  const parts = String(authHeader || '').replace(/^Bearer\s+/i, '').trim().split('.');
-  if (parts.length !== 3) return null;
-  try {
-    const decode = (s) => JSON.parse(Buffer.from(s, 'base64url').toString('utf8'));
-    const header = decode(parts[0]);
-    const claims = decode(parts[1]);
-    if (header.alg !== 'RS256' || typeof header.kid !== 'string') return null;
-    const jwk = await cognitoSigningKey(header.kid);
-    if (!jwk) return null;
-    const signed = crypto.verify(
-      'RSA-SHA256',
-      Buffer.from(`${parts[0]}.${parts[1]}`),
-      crypto.createPublicKey({ key: jwk, format: 'jwk' }),
-      Buffer.from(parts[2], 'base64url'),
-    );
-    if (!signed) return null;
-    const now = Math.floor(Date.now() / 1000);
-    if (claims.iss !== COGNITO_ISSUER || claims.aud !== COGNITO_CLIENT_ID) return null;
-    if (claims.token_use !== 'id' || typeof claims.sub !== 'string') return null;
-    if (typeof claims.exp !== 'number' || now > claims.exp + 60) return null; // 60s clock skew
-    return claims;
-  } catch {
-    return null;
-  }
-}
-
-// Who the site treats as an admin (see AuthContext): the profile's `role`, or
-// an admin or organiser role assigned in the Members tab, which is stored in
-// the `roles` list instead. Checking only `role` locked out admins whose
-// access was granted from the Members tab.
-const ADMIN_ROLE_NAMES = ['admin', 'organiser'];
-
-function hasAdminRole(user) {
-  if (!user) return false;
-  if (ADMIN_ROLE_NAMES.includes(String(user.role || '').toLowerCase())) return true;
-  const roles = Array.isArray(user.roles) ? user.roles : [];
-  return roles.some((r) =>
-    ADMIN_ROLE_NAMES.includes(String((typeof r === 'string' ? r : r?.role) || '').toLowerCase()));
-}
-
-/**
- * isAdmin, on a verified token. Returns { userId } for an admin, otherwise
- * { status } with 401 (no valid sign-in) or 403 (signed in, not an admin).
- */
+/** { userId } for an admin, otherwise { status }: 401 signed out, 403 not an admin. */
 async function verifiedAdmin(event) {
-  const claims = await verifyIdToken(event.headers?.Authorization || event.headers?.authorization);
-  if (!claims) return { status: 401 };
-  const email = String(claims.email || '').toLowerCase();
-  const emailVerified = claims.email_verified === true || claims.email_verified === 'true';
-  if (email && emailVerified && ADMIN_EMAILS.includes(email)) return { userId: claims.sub };
-  try {
-    const r = await docClient.send(new GetCommand({ TableName: USERS_TABLE, Key: { userId: claims.sub } }));
-    if (hasAdminRole(r.Item)) return { userId: claims.sub };
-  } catch {
-    // treated as not an admin
-  }
-  return { status: 403 };
-}
-
-// The token was verified by withVerifiedAuth, so this is verifiedAdmin's rule
-// on the claims already checked.
-async function isAdmin(event) {
-  const claims = event.verifiedClaims;
-  if (!claims) return false;
-  const email = String(claims.email || '').toLowerCase();
-  const emailVerified = claims.email_verified === true || claims.email_verified === 'true';
-  if (email && emailVerified && ADMIN_EMAILS.includes(email)) return true;
-  try {
-    const r = await docClient.send(new GetCommand({ TableName: USERS_TABLE, Key: { userId: claims.sub } }));
-    return hasAdminRole(r.Item);
-  } catch {
-    return false;
-  }
+  if (!callerId(event)) return { status: 401 };
+  return (await callerIsAdmin(event)) ? { userId: callerId(event) } : { status: 403 };
 }
 
 // ── GitHub ────────────────────────────────────────────────────────
@@ -1962,7 +1864,7 @@ async function handleAdminParticipants(campaignId, event) {
  * both take position 5.
  */
 async function handleValidate(campaignId, event) {
-  if (!(await isAdmin(event))) return res(403, { error: 'admin only' });
+  if (!(await callerIsAdmin(event))) return res(403, { error: 'admin only' });
   const { userId } = parseBody(event);
   if (!userId) return res(400, { error: 'userId required' });
 
@@ -2357,7 +2259,7 @@ async function runReminders(campaignId, { mode = 'dry-run', testUserId = null } 
 }
 
 async function handleReminders(campaignId, event) {
-  if (!(await isAdmin(event))) return res(403, { error: 'admin only' });
+  if (!(await callerIsAdmin(event))) return res(403, { error: 'admin only' });
   const { mode = 'dry-run' } = parseBody(event);
   if (mode === 'live') {
     return res(403, { error: 'Live reminders run only on the schedule or from a direct Lambda invoke, never over HTTP.' });
@@ -3319,12 +3221,9 @@ async function prizeStoreItem(prize) {
  * balance, so they cannot buy anything else. Stock is taken when there is
  * some. A prize is never refused for stock: the organisers keep it topped up,
  * and a winner must not lose their prize to a late restock.
- *
- * On a verified token, because this creates an order and moves points:
- * extractUserId accepts a hand-made token, and member ids are public.
  */
 async function handleClaimPrize(campaignId, event) {
-  const claims = await verifyIdToken(event.headers?.Authorization || event.headers?.authorization);
+  const claims = event.verifiedClaims;
   if (!claims) return res(401, { error: 'Sign in again to claim your prize.' });
   const userId = claims.sub;
 
@@ -3368,6 +3267,20 @@ async function handleClaimPrize(campaignId, event) {
   };
   const reason = `Kiro University prize coupon ${prize.code}: #${prize.boardRank ?? prize.place}, ${prize.item}`;
 
+  // Overall points only: nothing is added to the spendable balance.
+  const { items: [earn, ledgerRow] } = pointsItems({
+    user: u.Item,
+    points,
+    spendable: 0,
+    entryKey: `prize#${campaignId}#${prize.code}`,
+    type: 'coupon',
+    reason,
+    now,
+    activity: [
+      { type: 'points_awarded', points, reason, pointType: 'coupon', awardedBy: 'system', timestamp: now },
+      { type: 'store_redeemed', itemId: item.id, itemName, points, orderId: order.id, prizeCode: prize.code, timestamp: now },
+    ],
+  });
   const transactItems = [
     {
       Update: {
@@ -3381,52 +3294,8 @@ async function handleClaimPrize(campaignId, event) {
         ExpressionAttributeValues: { ':claimed': 'claimed', ':issued': 'issued', ':now': now, ':oid': order.id },
       },
     },
-    {
-      Update: {
-        TableName: USERS_TABLE,
-        Key: { userId },
-        // Overall points only. A profile with no redeemablePoints yet gets its
-        // current balance written down (its total, as the store reads it), so
-        // the added overall points are not read back later as spendable.
-        UpdateExpression:
-          'SET #pt = if_not_exists(#pt, :zero) + :pts, #rp = if_not_exists(#rp, :base), ' +
-          '#pa = list_append(if_not_exists(#pa, :empty), :pa), ' +
-          '#ac = list_append(if_not_exists(#ac, :empty), :ac), #ua = :now',
-        ConditionExpression: 'attribute_exists(userId)',
-        ExpressionAttributeNames: {
-          '#pt': 'points', '#rp': 'redeemablePoints', '#pa': 'pointActivities',
-          '#ac': 'activities', '#ua': 'updatedAt',
-        },
-        ExpressionAttributeValues: {
-          ':zero': 0,
-          ':pts': points,
-          ':base': Number(u.Item.points) || 0,
-          ':empty': [],
-          ':pa': [{
-            id: `pa-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`,
-            userId,
-            points,
-            reason,
-            type: 'coupon',
-            awardedBy: 'system',
-            awardedAt: now,
-          }],
-          ':ac': [
-            { type: 'points_awarded', points, reason, pointType: 'coupon', awardedBy: 'system', timestamp: now },
-            {
-              type: 'store_redeemed',
-              itemId: item.id,
-              itemName,
-              points,
-              orderId: order.id,
-              prizeCode: prize.code,
-              timestamp: now,
-            },
-          ],
-          ':now': now,
-        },
-      },
-    },
+    earn,
+    ledgerRow,
     {
       Put: {
         TableName: ORDERS_TABLE,
@@ -3719,4 +3588,4 @@ const handleRequest = async (event) => {
   }
 };
 
-exports.handler = withVerifiedAuth(handleRequest);
+exports.handler = withAccess('campaign', handleRequest);

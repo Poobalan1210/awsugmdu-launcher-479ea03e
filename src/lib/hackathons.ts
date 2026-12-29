@@ -1,4 +1,4 @@
-import { callApi } from './api';
+import { callApi, readList } from './api';
 import {
   Hackathon,
   HackathonKit,
@@ -12,7 +12,7 @@ import {
   MemberProfile,
   SubmissionField,
   TeamMember,
-} from '@/data/mockData';
+} from '@/lib/types';
 
 // ---------------------------------------------------------------------------
 // Request / response payloads
@@ -137,7 +137,7 @@ export async function getHackathons(params?: {
   if (params?.sprintId) query.set('sprintId', params.sprintId);
   const qs = query.toString();
 
-  const response = await callApi<HackathonsResponse>(`/hackathons${qs ? `?${qs}` : ''}`);
+  const response = await readList<HackathonsResponse>(`/hackathons${qs ? `?${qs}` : ''}`);
   return response.hackathons || [];
 }
 

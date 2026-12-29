@@ -1,0 +1,9 @@
+{
+  "name": "awsug-lambdas",
+  "private": true,
+  "type": "commonjs",
+  "scripts": {
+    "sync": "node sync-shared.js",
+    "test": "node sync-shared.js --check && node --test test/*.test.js social-crud/*.test.js social-agent/*.test.js"
+  }
+}

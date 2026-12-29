@@ -45,56 +45,23 @@ data "archive_file" "certifications_crud" {
 resource "aws_lambda_function" "certifications_crud" {
   filename         = data.archive_file.certifications_crud.output_path
   function_name    = "${var.project_name}-circles-crud"
-  role             = aws_iam_role.lambda_execution.arn
+  role             = aws_iam_role.lambda["circles-crud"].arn
   handler          = "index.handler"
   source_code_hash = data.archive_file.certifications_crud.output_base64sha256
-  runtime          = "nodejs20.x"
+  runtime          = local.node_runtime
+  memory_size      = local.api_memory
+  publish          = true
   timeout          = 30
 
   environment {
-    variables = {
-      # Read by verify-auth.js to check sign-in tokens and organiser access.
-      COGNITO_USER_POOL_ID            = aws_cognito_user_pool.user_pool.id
-      COGNITO_CLIENT_ID               = aws_cognito_user_pool_client.web_client.id
-      CERTIFICATION_GROUPS_TABLE_NAME = aws_dynamodb_table.certification_groups.name
-      # Needed to resolve the caller's platform roles for moderator-only actions
-      # (pin/unpin a post, hand-add an entry to an agent circle). Read access to
-      # this table already comes from the shared lambda_execution role policy.
-      USERS_TABLE_NAME = aws_dynamodb_table.users.name
-      ADMIN_EMAILS     = var.admin_emails
-    }
+    variables = local.lambda_env["circles-crud"]
   }
 
   tags = {
     Name = "${var.project_name}-circles-crud"
   }
-}
 
-# Update IAM Policy for Lambda to access Certification Groups DynamoDB table
-resource "aws_iam_role_policy" "lambda_certifications_dynamodb" {
-  name = "${var.project_name}-lambda-certifications-dynamodb-policy"
-  role = aws_iam_role.lambda_execution.id
-
-  policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [
-      {
-        Effect = "Allow"
-        Action = [
-          "dynamodb:PutItem",
-          "dynamodb:GetItem",
-          "dynamodb:UpdateItem",
-          "dynamodb:DeleteItem",
-          "dynamodb:Query",
-          "dynamodb:Scan"
-        ]
-        Resource = [
-          aws_dynamodb_table.certification_groups.arn,
-          "${aws_dynamodb_table.certification_groups.arn}/index/*"
-        ]
-      }
-    ]
-  })
+  depends_on = [aws_iam_role_policy.lambda]
 }
 
 # API Gateway Resources for Circles

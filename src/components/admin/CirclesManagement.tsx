@@ -20,7 +20,7 @@ import {
   AgentConfig 
 } from '@/lib/circles';
 import { AGENT_CATALOG, getAgentCatalogEntry, DEFAULT_AGENT_ID, type AgentFrequency, type AgentMode } from '@/lib/agentCatalog';
-import { User as UserType } from '@/data/mockData';
+import { User as UserType } from '@/lib/types';
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from '@/components/ui/command';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Check, ChevronDown } from 'lucide-react';

@@ -14,9 +14,10 @@ import { Trophy, Calendar, Target, FileText, Medal, Zap, Linkedin, Github, Twitt
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { submitMeetupVerification, normalizeMeetupProfileUrl, getMeetupGroupUrl } from '@/lib/meetup';
-import { mockBadges, communityRoles, CommunityRole, User as UserType } from '@/data/mockData';
+import { communityRoles, CommunityRole, User as UserType } from '@/lib/types';
 import { getSprints } from '@/lib/sprints';
-import { getUserProfile, leaderboardQuery, memberListQuery, updateUserProfile } from '@/lib/userProfile';
+import { builtInBadges } from '@/lib/builtInBadges';
+import { getUserBySlug, getUserProfile, leaderboardQuery, updateUserProfile } from '@/lib/userProfile';
 import { getAllColleges, College } from '@/lib/colleges';
 import { getUserRoles } from '@/lib/userRoles';
 import { format, parseISO } from 'date-fns';
@@ -30,7 +31,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { ShareButton } from '@/components/common/ShareButton';
 import { generateBadgeShare, generateProfileActivityShare, generateMeetupAttendanceShare } from '@/lib/sharing';
 import { OpenBadgeCard } from '@/components/badges/OpenBadgeCard';
-import { getShareableProfileUrl, matchesSlug } from '@/lib/profileSlug';
+import { getShareableProfileUrl } from '@/lib/profileSlug';
 import { toast } from 'sonner';
 import { useNavigate } from 'react-router-dom';
 import { Trash2 } from 'lucide-react';
@@ -82,7 +83,7 @@ export default function Profile() {
   const [showOrderDetailDialog, setShowOrderDetailDialog] = useState(false);
   const [loadingOrderDetail, setLoadingOrderDetail] = useState(false);
   // All available badges (hardcoded + custom from API)
-  const [allBadges, setAllBadges] = useState<import('@/data/mockData').Badge[]>(mockBadges);
+  const [allBadges, setAllBadges] = useState<import('@/lib/types').Badge[]>(builtInBadges);
 
   const [showMeetupDialog, setShowMeetupDialog] = useState(false);
   const [meetupUrl, setMeetupUrl] = useState('');
@@ -122,21 +123,9 @@ export default function Profile() {
       setLoading(true);
       try {
         if (slug) {
-          // Resolve slug to a user by fetching all users and matching
           try {
-            const allUsers = await queryClient.ensureQueryData(memberListQuery);
-            const matched = allUsers.find(u => matchesSlug(slug, u.name, u.id));
-            if (matched) {
-              const apiUser = await getUserProfile(matched.id);
-              setProfileUser({
-                ...apiUser,
-                id: (apiUser as any).userId || apiUser.id || matched.id,
-                points: apiUser.points ?? 0,
-                badges: apiUser.badges || [],
-              });
-            } else {
-              setProfileUser(null);
-            }
+            const found = await getUserBySlug(slug);
+            setProfileUser(found && { ...found, points: found.points ?? 0, badges: found.badges || [] });
           } catch (apiError) {
             console.error('Failed to resolve profile slug:', apiError);
             setProfileUser(null);
@@ -245,7 +234,7 @@ export default function Profile() {
         const fetched = await getBadges();
         setAllBadges(fetched);
       } catch {
-        // Fall back to mockBadges on error
+        // Keep the built-in ones
       }
     };
     fetchAllBadges();
@@ -683,7 +672,7 @@ export default function Profile() {
         type: 'badge_earned',
         title: `Earned badge: ${badge.name}`,
         description: badge.description,
-        date: badge.earnedDate,
+        date: badge.earnedDate || user.joinedDate || new Date(0).toISOString(),
         icon: <Medal className="h-4 w-4" />
       });
     });

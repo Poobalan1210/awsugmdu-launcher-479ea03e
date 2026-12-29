@@ -1,11 +1,16 @@
+const crypto = require('crypto');
 const { DynamoDBClient } = require('@aws-sdk/client-dynamodb');
-const { DynamoDBDocumentClient, GetCommand, ScanCommand, UpdateCommand } = require('@aws-sdk/lib-dynamodb');
-const { authorize, createUnauthorizedResponse } = require('./shared/auth');
-const { withVerifiedAuth, callerIsAdmin } = require('./verify-auth');
+const { DynamoDBDocumentClient, GetCommand, QueryCommand } = require('@aws-sdk/lib-dynamodb');
+const { withAccess } = require('./shared/access');
+const { callerId } = require('./shared/verify-auth');
+const { scanAll } = require('./shared/db');
+const { changePoints, pointHistory, toPointActivity, HIDDEN_TYPES } = require('./shared/points');
+const stages = require('./shared/stages');
 
 const client = new DynamoDBClient({});
 const docClient = DynamoDBDocumentClient.from(client);
 
+const LEDGER_TABLE = process.env.POINTS_LEDGER_TABLE_NAME || 'awsug-points-ledger';
 const USERS_TABLE = process.env.USERS_TABLE_NAME || 'awsug-users';
 
 // Helper function to generate CORS headers
@@ -41,27 +46,7 @@ const handleRequest = async (event) => {
     };
   }
   
-  // Skip authorization for GET requests (read-only operations)
-  if (event.httpMethod !== 'GET') {
-    // Authorize request
-    const authResult = await authorize(event, USERS_TABLE, callerIsAdmin);
-    if (!authResult.authorized) {
-      return createUnauthorizedResponse(authResult.error, getCorsHeaders());
-    }
-    
-    // Awarding points and assigning roles are organiser-only, whatever the
-    // role table maps (an unmapped route used to fall through as allowed).
-    if (!(await callerIsAdmin(event))) {
-      return createUnauthorizedResponse('Only organisers can do that.', getCorsHeaders());
-    }
-
-    // Add user context to event
-    event.userContext = {
-      userId: authResult.userId,
-      roles: authResult.roles,
-    };
-  }
-  
+  // Who may call each route is in shared/access.js.
   try {
     const method = event.httpMethod;
     const path = event.path || event.requestContext?.path || '';
@@ -75,7 +60,7 @@ const handleRequest = async (event) => {
     // Route handling
     if (method === 'GET' && routeParts[0] === 'users' && routeParts[1] === 'points' && routeParts[2] === 'activities') {
       // GET /users/points/activities - Get all point activities
-      return await getAllPointActivities();
+      return await getAllPointActivities(event);
     } else if (method === 'GET' && routeParts[0] === 'users' && routeParts[2] === 'points' && routeParts[3] === 'activities') {
       // GET /users/{userId}/points/activities - Get activities for specific user
       return await getUserPointActivities(routeParts[1]);
@@ -98,140 +83,78 @@ const handleRequest = async (event) => {
   }
 };
 
-// Get all point activities
-async function getAllPointActivities() {
-  const result = await docClient.send(new ScanCommand({
-    TableName: USERS_TABLE
-  }));
-  
-  const users = result.Items || [];
-  const allActivities = [];
-  
-  // Extract point activities from all users
-  for (const user of users) {
-    if (user.pointActivities && Array.isArray(user.pointActivities)) {
-      allActivities.push(...user.pointActivities);
-    }
-  }
-  
-  // Sort by date descending
-  allActivities.sort((a, b) => new Date(b.awardedAt).getTime() - new Date(a.awardedAt).getTime());
-  
-  return createResponse(200, { activities: allActivities });
+async function readUser(userId) {
+  return (await docClient.send(new GetCommand({ TableName: USERS_TABLE, Key: { userId } }))).Item || null;
 }
 
-// Get point activities for a specific user
+// Everyone's point activity, newest first. ?limit=N (200, at most 1000).
+async function getAllPointActivities(event) {
+  const limit = Math.min(Math.max(parseInt(event.queryStringParameters?.limit, 10) || 200, 1), 1000);
+  if (!stages.points().readsNew) {
+    const users = await scanAll(docClient, { TableName: USERS_TABLE, ProjectionExpression: 'pointActivities' });
+    const activities = users.flatMap((u) => u.pointActivities || [])
+      .sort((a, b) => String(b.awardedAt).localeCompare(String(a.awardedAt)));
+    return createResponse(200, { activities: activities.slice(0, limit) });
+  }
+  const activities = [];
+  let ExclusiveStartKey;
+  do {
+    const page = await docClient.send(new QueryCommand({
+      TableName: LEDGER_TABLE,
+      IndexName: 'recent-index',
+      KeyConditionExpression: '#feed = :all',
+      ExpressionAttributeNames: { '#feed': 'feed' },
+      ExpressionAttributeValues: { ':all': 'all' },
+      ScanIndexForward: false,
+      Limit: limit,
+      ExclusiveStartKey,
+    }));
+    activities.push(...(page.Items || []).filter((r) => !HIDDEN_TYPES.has(r.type)).map(toPointActivity));
+    ExclusiveStartKey = page.LastEvaluatedKey;
+  } while (ExclusiveStartKey && activities.length < limit);
+  return createResponse(200, { activities: activities.slice(0, limit) });
+}
+
+// One member's point activity, newest first
 async function getUserPointActivities(userId) {
-  const result = await docClient.send(new GetCommand({
-    TableName: USERS_TABLE,
-    Key: { userId }
-  }));
-  
-  if (!result.Item) {
-    return createResponse(404, { error: 'User not found' });
-  }
-  
-  const activities = result.Item.pointActivities || [];
-  
-  // Sort by date descending
-  activities.sort((a, b) => new Date(b.awardedAt).getTime() - new Date(a.awardedAt).getTime());
-  
-  return createResponse(200, { activities });
+  const user = await readUser(userId);
+  if (!user) return createResponse(404, { error: 'User not found' });
+  return createResponse(200, { activities: await pointHistory(docClient, user) });
 }
 
-// Get user's total points
+// A member's balances
 async function getUserPoints(userId) {
-  const result = await docClient.send(new GetCommand({
-    TableName: USERS_TABLE,
-    Key: { userId }
-  }));
-  
-  if (!result.Item) {
-    return createResponse(404, { error: 'User not found' });
-  }
-  
-  const points = result.Item.points || 0;
-  const redeemablePoints = result.Item.redeemablePoints ?? points;
-  return createResponse(200, { points, redeemablePoints });
+  const user = await readUser(userId);
+  if (!user) return createResponse(404, { error: 'User not found' });
+  const points = user.points || 0;
+  return createResponse(200, { points, redeemablePoints: user.redeemablePoints ?? points });
 }
 
-// Award points to user
+// Award points to a member. Sending the same requestId again awards nothing.
 async function awardPoints(event) {
-  const body = typeof event.body === 'string' ? JSON.parse(event.body) : event.body;
-  const { userId, points, reason, type, awardedBy } = body;
-
-  if (!userId || !points || !reason || !type || !awardedBy) {
-    return createResponse(400, { error: 'Missing required fields: userId, points, reason, type, awardedBy' });
+  const body = (typeof event.body === 'string' ? JSON.parse(event.body) : event.body) || {};
+  const { userId, reason, type, requestId } = body;
+  const points = Number(body.points);
+  if (!userId || !body.points || !reason || !type) {
+    return createResponse(400, { error: 'Missing required fields: userId, points, reason, type' });
   }
-
-  // Validate type
-  const validTypes = ['adhoc', 'submission', 'badge', 'event', 'signup'];
-  if (!validTypes.includes(type)) {
+  if (!['adhoc', 'submission', 'badge', 'event', 'signup'].includes(type)) {
     return createResponse(400, { error: 'Invalid type. Must be one of: adhoc, submission, badge, event' });
   }
-
-  // Validate points is a positive number
-  const pointsNum = parseInt(points);
-  if (isNaN(pointsNum) || pointsNum <= 0) {
-    return createResponse(400, { error: 'Points must be a positive number' });
+  if (!Number.isInteger(points) || points <= 0 || points > 100000) {
+    return createResponse(400, { error: 'Points must be a whole number between 1 and 100,000' });
   }
 
-  // Get user
-  const userResult = await docClient.send(new GetCommand({
-    TableName: USERS_TABLE,
-    Key: { userId }
-  }));
-
-  if (!userResult.Item) {
-    return createResponse(404, { error: 'User not found' });
-  }
-
-  const user = userResult.Item;
-  const currentPoints = user.points || 0;
-  const pointActivities = user.pointActivities || [];
-  const activities = user.activities || [];
-
-  // Create new point activity
-  const newActivity = {
-    id: `pa-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`,
-    userId,
-    points: pointsNum,
-    reason,
-    type,
-    awardedBy,
-    awardedAt: new Date().toISOString()
-  };
-
-  pointActivities.push(newActivity);
-
-  // Create general activity entry
-  activities.push({
-    type: 'points_awarded',
-    points: pointsNum,
-    reason,
-    pointType: type,
-    awardedBy,
-    timestamp: new Date().toISOString()
+  const awardedBy = callerId(event);
+  const now = new Date().toISOString();
+  const result = await changePoints(docClient, {
+    userId, points, reason, type, awardedBy, now,
+    entryKey: `award#${typeof requestId === 'string' && requestId ? requestId.slice(0, 100) : crypto.randomUUID()}`,
+    activity: { type: 'points_awarded', points, reason, pointType: type, awardedBy, timestamp: now },
   });
-
-  // Update user with new points, point activity, and activity
-  await docClient.send(new UpdateCommand({
-    TableName: USERS_TABLE,
-    Key: { userId },
-    UpdateExpression: 'SET points = :points, redeemablePoints = :redeemablePoints, pointActivities = :pointActivities, activities = :activities, updatedAt = :updatedAt',
-    ExpressionAttributeValues: {
-      ':points': currentPoints + pointsNum,
-      // `??` not `||`. A user who has spent down to exactly 0 has a falsy but
-      // correct balance; with `||` the next award fell through to their lifetime
-      // total and silently refunded everything they had ever spent.
-      ':redeemablePoints': (user.redeemablePoints ?? currentPoints) + pointsNum,
-      ':pointActivities': pointActivities,
-      ':activities': activities,
-      ':updatedAt': new Date().toISOString()
-    }
-  }));
-
-  return createResponse(201, { activity: newActivity });
+  if (result.status === 'no_user') return createResponse(404, { error: 'User not found' });
+  if (result.status === 'already') return createResponse(200, { message: 'These points were already awarded.', alreadyAwarded: true });
+  return createResponse(201, { activity: result.pointActivity, points: result.total, redeemablePoints: result.redeemable });
 }
 
-exports.handler = withVerifiedAuth(handleRequest);
+exports.handler = withAccess('points', handleRequest);

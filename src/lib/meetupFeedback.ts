@@ -1,5 +1,5 @@
 import { callApi } from './api';
-import { Meetup, MeetupFeedback } from '@/data/mockData';
+import { Meetup, MeetupFeedback } from '@/lib/types';
 
 export interface SubmitFeedbackPayload {
   rating: number;

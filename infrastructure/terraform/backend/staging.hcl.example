@@ -1,0 +1,11 @@
+# A temporary second copy, in the same AWS account as production. Everything in
+# it is named awsug-staging-*, and its state is a separate file.
+#
+#   1. Copy this to staging.hcl and put the account's number in it.
+#   2. Copy staging.tfvars.example to staging.tfvars.
+#   3. ./deploy.sh --env staging
+bucket         = "awsug-terraform-state-ACCOUNT_ID"
+key            = "awsug-staging/terraform.tfstate"
+region         = "us-east-1"
+dynamodb_table = "awsug-terraform-lock"
+encrypt        = true

@@ -1,6 +1,6 @@
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Camera, FileText } from 'lucide-react';
-import { Meetup } from '@/data/mockData';
+import { Meetup } from '@/lib/types';
 
 interface EventPhotoGalleryProps {
   meetup: Meetup;
@@ -32,7 +32,7 @@ export function EventPhotoGallery({ meetup }: EventPhotoGalleryProps) {
                 rel="noopener noreferrer"
                 className="rounded-lg overflow-hidden aspect-square bg-muted/20 block hover:opacity-90 transition-opacity"
               >
-                <img src={url} alt={`Event photo ${i + 1}`} className="w-full h-full object-cover" />
+                <img loading="lazy" src={url} alt={`Event photo ${i + 1}`} className="w-full h-full object-cover" />
               </a>
             ))}
           </div>

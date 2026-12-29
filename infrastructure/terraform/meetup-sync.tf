@@ -18,7 +18,7 @@ resource "aws_cloudwatch_event_rule" "meetup_sync" {
 resource "aws_cloudwatch_event_target" "meetup_sync" {
   rule      = aws_cloudwatch_event_rule.meetup_sync.name
   target_id = "meetup-sync"
-  arn       = aws_lambda_function.meetups_crud.arn
+  arn       = aws_lambda_alias.live["meetups-crud"].arn
 
   input = jsonencode({
     task = "meetup-sync"
@@ -60,7 +60,7 @@ resource "aws_api_gateway_integration" "meetups_sync_meetup_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.meetups_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["meetups-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "meetups_sync_meetup_options_lambda" {
@@ -85,6 +85,7 @@ resource "aws_api_gateway_method_response" "meetups_sync_meetup_options_200" {
     "method.response.header.Access-Control-Allow-Headers" = true
     "method.response.header.Access-Control-Allow-Methods" = true
     "method.response.header.Access-Control-Allow-Origin"  = true
+    "method.response.header.Access-Control-Max-Age"       = true
   }
 }
 
@@ -98,6 +99,7 @@ resource "aws_api_gateway_integration_response" "meetups_sync_meetup_options" {
     "method.response.header.Access-Control-Allow-Headers" = "'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token'"
     "method.response.header.Access-Control-Allow-Methods" = "'POST,OPTIONS'"
     "method.response.header.Access-Control-Allow-Origin"  = "'*'"
+    "method.response.header.Access-Control-Max-Age"       = "'7200'"
   }
 
   depends_on = [aws_api_gateway_integration.meetups_sync_meetup_options_lambda]

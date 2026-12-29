@@ -1,8 +1,7 @@
 import { createContext, useContext, useEffect, useState, ReactNode } from 'react';
 import { signIn as amplifySignIn, signOut as amplifySignOut, signUp as amplifySignUp, confirmSignUp as amplifyConfirmSignUp, resendSignUpCode as amplifyResendSignUpCode, resetPassword as amplifyResetPassword, confirmResetPassword as amplifyConfirmResetPassword, getCurrentUser, fetchAuthSession, type SignUpOutput } from 'aws-amplify/auth';
-import { uploadData } from 'aws-amplify/storage';
-import { User } from '@/data/mockData';
-import { createUserProfile, getUserProfile, hasCreatedProfileThisSession } from '@/lib/userProfile';
+import { User } from '@/lib/types';
+import { createUserProfile, getUserProfile, hasCreatedProfileThisSession, isMeetupVerified } from '@/lib/userProfile';
 import { isOrganiserEmail } from '@/lib/adminUtils';
 import { getUserRoles } from '@/lib/userRoles';
 import { UnconfirmedAccountError, messageOf, nameOf } from '@/lib/authErrors';
@@ -27,7 +26,6 @@ interface AuthContextType {
   resendConfirmationCode: (email: string) => Promise<void>;
   resetPassword: (email: string) => Promise<void>;
   confirmResetPassword: (email: string, code: string, newPassword: string) => Promise<void>;
-  uploadProfilePhoto: (file: File, userId: string) => Promise<string>;
   refreshUser: () => Promise<void>;
   deleteAccount: () => Promise<void>;
 }
@@ -76,14 +74,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       linkedIn: profile.linkedIn,
       github: profile.github,
       twitter: profile.twitter,
-      meetupVerified: !!profile.meetupVerified || 
-                      profile.meetupVerificationStatus === 'approved' || 
-                      (profile.pointActivities && profile.pointActivities.some((pa: any) => 
-                        pa.type === 'signup' || 
-                        pa.type === 'meetup_verification' ||
-                        pa.reason?.toLowerCase().includes('meetup')
-                      )) || 
-                      isOrganiserEmail(profile.email),
+      meetupVerified: isMeetupVerified(profile),
       meetupVerificationStatus: profile.meetupVerificationStatus,
       meetupEmail: profile.meetupEmail,
       pointActivities: profile.pointActivities || [],
@@ -322,54 +313,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   };
 
-  const uploadProfilePhoto = async (file: File, userId: string): Promise<string> => {
-    try {
-      // Check if user is authenticated
-      const currentUser = await getCurrentUser();
-      if (!currentUser) {
-        throw new Error('User must be authenticated to upload photos');
-      }
-
-      const fileName = `${userId}-${Date.now()}-${file.name.replace(/[^a-zA-Z0-9.-]/g, '_')}`;
-      
-      // Try to upload using Amplify Storage
-      // Note: This requires Cognito Identity Pool to be configured
-      // If it fails, we'll fall back to base64
-      try {
-        const result = await uploadData({
-          key: `profiles/${fileName}`,
-          data: file,
-          options: {
-            contentType: file.type,
-            onProgress: ({ transferredBytes, totalBytes }) => {
-              // Upload progress tracking
-              if (totalBytes) {
-                const progress = (transferredBytes / totalBytes) * 100;
-              }
-            },
-          },
-        }).result;
-
-        const bucketName = import.meta.env.VITE_S3_BUCKET_NAME;
-        const region = import.meta.env.VITE_AWS_REGION;
-        const photoUrl = `https://${bucketName}.s3.${region}.amazonaws.com/profiles/${fileName}`;
-        
-        return photoUrl;
-      } catch (storageError: any) {
-        // If Storage upload fails (no Identity Pool), convert to base64
-        return new Promise((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onloadend = () => resolve(reader.result as string);
-          reader.onerror = reject;
-          reader.readAsDataURL(file);
-        });
-      }
-    } catch (error: any) {
-      console.error('Upload error:', error);
-      throw new Error(error.message || 'Failed to upload photo');
-    }
-  };
-
   const refreshUser = async () => {
     try {
       const currentUser = await getCurrentUser();
@@ -414,7 +357,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     resendConfirmationCode,
     resetPassword,
     confirmResetPassword,
-    uploadProfilePhoto,
     refreshUser,
     deleteAccount,
   };

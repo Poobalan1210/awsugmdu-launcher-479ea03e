@@ -1,6 +1,6 @@
 import { endOfDay, isPast, parseISO } from 'date-fns';
-import { callApi } from './api';
-import { Meetup, MeetupType } from '@/data/mockData';
+import { callApi, readList } from './api';
+import { Meetup, MeetupType } from '@/lib/types';
 import type { SocialPlan } from './socialPlan';
 
 export type { MeetupType };
@@ -69,7 +69,7 @@ export function getActiveSpeakers<T extends { inviteStatus?: string }>(speakers?
 
 export async function getMeetups(status?: 'draft' | 'upcoming' | 'completed' | 'ongoing'): Promise<Meetup[]> {
   const queryParams = status ? `?status=${status}` : '';
-  const response = await callApi<MeetupsResponse>(`/meetups${queryParams}`);
+  const response = await readList<MeetupsResponse>(`/meetups${queryParams}`);
   return response.meetups || [];
 }
 
@@ -253,21 +253,6 @@ export async function markMeetupAttendance(
     body: JSON.stringify(data),
   });
   return response;
-}
-
-
-export interface MarkAttendanceData {
-  attendedUserIds: string[];
-  awardPoints?: boolean;
-  attendeePoints?: number;
-}
-
-export async function markAttendance(meetupId: string, data: MarkAttendanceData): Promise<Meetup> {
-  const response = await callApi<MeetupResponse>(`/meetups/${meetupId}/attendance`, {
-    method: 'POST',
-    body: JSON.stringify(data),
-  });
-  return response.meetup;
 }
 
 

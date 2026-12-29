@@ -1,14 +1,17 @@
 const { DynamoDBClient } = require('@aws-sdk/client-dynamodb');
-const { DynamoDBDocumentClient, PutCommand, GetCommand, UpdateCommand, ScanCommand, QueryCommand, DeleteCommand, BatchGetCommand } = require('@aws-sdk/lib-dynamodb');
+const { DynamoDBDocumentClient, PutCommand, GetCommand, UpdateCommand, QueryCommand, DeleteCommand } = require('@aws-sdk/lib-dynamodb');
 const crypto = require('crypto');
-const { authorize, createUnauthorizedResponse, extractUserId, getUserRoles } = require('./shared/auth');
 const { sendEmail, renderEmail, APP_URL } = require('./shared/email');
-const { withVerifiedAuth, callerId, callerIsAdmin } = require('./verify-auth');
+const { withAccess } = require('./shared/access');
+const { callerId, callerIsAdmin, callerIsTeam } = require('./shared/verify-auth');
+const { scanAll, queryAll, batchGet } = require('./shared/db');
+const { register, withPeople, withPeopleAll, removeEvent } = require('./shared/registrations');
+const { changePoints } = require('./shared/points');
 const { cleanSocialPlan } = require('./social-plan');
 const { syncFromMeetup } = require('./meetup-sync');
 
 const client = new DynamoDBClient({ region: process.env.AWS_REGION });
-let docClient = DynamoDBDocumentClient.from(client, {
+const docClient = DynamoDBDocumentClient.from(client, {
   marshallOptions: {
     // Strip undefined values so optional fields (e.g. speaker.userId, company)
     // don't break PutCommand/UpdateCommand marshalling.
@@ -19,6 +22,7 @@ let docClient = DynamoDBDocumentClient.from(client, {
 const MEETUPS_TABLE = process.env.MEETUPS_TABLE_NAME || 'awsug-meetups';
 const USERS_TABLE = process.env.USERS_TABLE_NAME || 'awsug-users';
 const FEEDBACK_TABLE = process.env.MEETUP_FEEDBACK_TABLE_NAME || 'awsug-meetup-feedback';
+const COLLEGES_TABLE = process.env.COLLEGES_TABLE_NAME || 'awsug-colleges';
 
 // Helper function to generate CORS headers
 function getCorsHeaders() {
@@ -53,41 +57,7 @@ const handleRequest = async (event) => {
     };
   }
 
-  // Skip authorization for GET requests (read-only operations)
-  // This allows public access to view meetups
-  // EXCEPT for feedback paths which always require authentication so we can identify the user
-  const _path = event.path || event.requestContext?.path || '';
-  const _isFeedbackPath = _path.includes('/feedback');
-
-  if (event.httpMethod !== 'GET' || _isFeedbackPath) {
-    // Authorize request for write operations (and feedback reads)
-    const authResult = await authorize(event, USERS_TABLE, callerIsAdmin);
-    if (!authResult.authorized) {
-      return createUnauthorizedResponse(authResult.error, getCorsHeaders());
-    }
-
-    // Add user context to event
-    event.userContext = {
-      userId: authResult.userId,
-      roles: authResult.roles,
-    };
-
-    // Members register, give feedback and answer a speaker invitation, always
-    // as themselves. Every other write is for organisers and volunteers; the
-    // role table alone left routes it does not map open to any member.
-    if (event.httpMethod !== 'GET') {
-      const memberAction = event.httpMethod === 'POST' &&
-        /\/meetups\/[^/]+\/(register|feedback|speaker-invite\/[^/]+)\/?$/.test(_path);
-      if (memberAction) {
-        let body = {};
-        try { body = (typeof event.body === 'string' ? JSON.parse(event.body) : event.body) || {}; } catch { body = {}; }
-        event.body = JSON.stringify({ ...body, userId: callerId(event) });
-      } else if (!authResult.roles.includes('volunteer') && !(await callerIsAdmin(event))) {
-        return createUnauthorizedResponse('Only organisers can do that.', getCorsHeaders());
-      }
-    }
-  }
-
+  // Who may call each route is in shared/access.js.
   try {
     const method = event.httpMethod;
     const path = event.path || event.requestContext?.path || '';
@@ -127,7 +97,7 @@ const handleRequest = async (event) => {
         return await getMeetup(id, event);
       } else if (method === 'GET' && id && action === 'participants') {
         // GET /meetups/{id}/participants - Get meetup participants
-        return await getMeetupParticipants(id);
+        return await getMeetupParticipants(id, event);
       } else if (method === 'POST' && !id) {
         // POST /meetups - Create meetup
         return await createMeetup(event);
@@ -203,65 +173,20 @@ async function listMeetups(event) {
   const certificationGroupId = queryParams.certificationGroupId; // Filter by certification group
   const hackathonId = queryParams.hackathonId; // Filter by hackathon
 
-  // Organisers receive full speaker-invitation details (tokens, invited emails,
-  // pending/declined entries). Public callers get a sanitized view.
-  const organiser = await callerIsOrganiser(event);
+  const team = await callerIsTeam(event);
+  const byIndex = (IndexName, field, value) => queryAll(docClient, {
+    TableName: MEETUPS_TABLE, IndexName, KeyConditionExpression: '#k = :v',
+    ExpressionAttributeNames: { '#k': field }, ExpressionAttributeValues: { ':v': value },
+  });
 
   let meetups;
-
-  if (sprintId) {
-    // Query by sprintId using GSI
-    const result = await docClient.send(new QueryCommand({
-      TableName: MEETUPS_TABLE,
-      IndexName: 'sprintId-index',
-      KeyConditionExpression: 'sprintId = :sprintId',
-      ExpressionAttributeValues: {
-        ':sprintId': sprintId
-      }
-    }));
-    meetups = result.Items || [];
-
-    // Further filter by status if provided
-    if (status) {
-      meetups = meetups.filter(m => m.status === status);
-    }
-  } else if (certificationGroupId) {
-    // Query by certificationGroupId using GSI
-    const result = await docClient.send(new QueryCommand({
-      TableName: MEETUPS_TABLE,
-      IndexName: 'certificationGroupId-index',
-      KeyConditionExpression: 'certificationGroupId = :certificationGroupId',
-      ExpressionAttributeValues: {
-        ':certificationGroupId': certificationGroupId
-      }
-    }));
-    meetups = result.Items || [];
-
-    // Further filter by status if provided
-    if (status) {
-      meetups = meetups.filter(m => m.status === status);
-    }
-  } else if (status) {
-    // Query by status using GSI
-    const result = await docClient.send(new QueryCommand({
-      TableName: MEETUPS_TABLE,
-      IndexName: 'status-index',
-      KeyConditionExpression: '#status = :status',
-      ExpressionAttributeNames: {
-        '#status': 'status'
-      },
-      ExpressionAttributeValues: {
-        ':status': status
-      }
-    }));
-    meetups = result.Items || [];
-  } else {
-    // Scan all meetups
-    const result = await docClient.send(new ScanCommand({
-      TableName: MEETUPS_TABLE
-    }));
-    meetups = result.Items || [];
-  }
+  if (sprintId) meetups = await byIndex('sprintId-index', 'sprintId', sprintId);
+  else if (certificationGroupId) meetups = await byIndex('certificationGroupId-index', 'certificationGroupId', certificationGroupId);
+  else if (status) meetups = await byIndex('status-index', 'status', status);
+  else meetups = await scanAll(docClient, { TableName: MEETUPS_TABLE });
+  if (status) meetups = meetups.filter(m => m.status === status);
+  // Drafts are for the team until they are published.
+  if (!team) meetups = meetups.filter(m => m.status !== 'draft');
 
   // Hackathon linkage is filtered in memory rather than via a GSI. A meetup's
   // `type` already carries its program (college-champ, skill-sprint, ...), so
@@ -291,24 +216,46 @@ async function listMeetups(event) {
     meetup.status = 'completed';
   }
 
-  return createResponse(200, { meetups: organiser ? meetups : meetups.map(sanitizeMeetupForPublic) });
+  meetups = await withPeopleAll(docClient, 'meetup', meetups);
+  return createResponse(200, { meetups: team ? meetups : meetups.map(publicMeetup) });
+}
+
+async function readMeetup(id) {
+  return (await docClient.send(new GetCommand({ TableName: MEETUPS_TABLE, Key: { id }, ConsistentRead: true }))).Item || null;
+}
+
+/** A meetup as this caller may see it, or null: a draft doesn't exist for members. */
+async function meetupFor(event, id) {
+  const meetup = await withPeople(docClient, 'meetup', await readMeetup(id));
+  if (!meetup) return null;
+  if (await callerIsTeam(event)) return meetup;
+  return meetup.status === 'draft' ? null : publicMeetup(meetup);
 }
 
 // Get single meetup
 async function getMeetup(id, event) {
-  const result = await docClient.send(new GetCommand({
-    TableName: MEETUPS_TABLE,
-    Key: { id }
-  }));
+  const meetup = await meetupFor(event, id);
+  return meetup ? createResponse(200, { meetup }) : createResponse(404, { error: 'Meetup not found' });
+}
 
-  if (!result.Item) {
-    return createResponse(404, { error: 'Meetup not found' });
-  }
-
-  const organiser = await callerIsOrganiser(event);
-  return createResponse(200, {
-    meetup: organiser ? result.Item : sanitizeMeetupForPublic(result.Item),
+// Points on an event are set by organisers. Volunteers can run everything else,
+// and events they create give the usual points.
+const USUAL_POINTS = { sessionPoints: 0, speakerPoints: 100, volunteerPoints: 75, hostPoints: 50, attendeePoints: 50 };
+async function changesPoints(event, body, current) {
+  const changed = Object.entries(USUAL_POINTS).some(([f, usual]) => {
+    if (body[f] === undefined || body[f] === null) return false;
+    const allowed = current ? [current[f] ?? usual] : [usual, 0];
+    return !allowed.some((points) => Number(points) === Number(body[f]));
   });
+  return changed && !(await callerIsAdmin(event));
+}
+const POINTS_REFUSED = { error: 'Only organisers can set or change the points for an event.' };
+
+/** The people running an event, who are registered for it automatically. */
+function teamOf({ speakers, hosts, volunteers }) {
+  const list = (people) => (Array.isArray(people) ? people : []);
+  // Pending and declined speaker invitations are left out until accepted.
+  return [...list(speakers).filter(isActiveSpeakerEntry), ...list(hosts), ...list(volunteers)].map(p => p.userId).filter(Boolean);
 }
 
 // Create meetup
@@ -349,6 +296,8 @@ async function createMeetup(event) {
     });
   }
 
+  if (await changesPoints(event, body)) return createResponse(403, POINTS_REFUSED);
+
   let socialPlan;
   try {
     socialPlan = cleanSocialPlan(body.socialPlan);
@@ -388,44 +337,9 @@ async function createMeetup(event) {
   const id = `meetup-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
 
   const now = new Date().toISOString();
-  const eventDate = new Date(date + 'T' + time);
-  const isPast = eventDate < new Date();
 
   // Determine initial status
   let status = 'draft'; // Always start as draft
-
-  // Auto-register organizers, speakers, and volunteers
-  const autoRegisteredUsers = new Set();
-
-  // Add speakers (skip pending/declined invitations — they register on accept)
-  if (speakers && Array.isArray(speakers)) {
-    speakers.forEach(speaker => {
-      if (speaker.userId && isActiveSpeakerEntry(speaker)) {
-        autoRegisteredUsers.add(speaker.userId);
-      }
-    });
-  }
-
-  // Add hosts (organizers)
-  if (hosts && Array.isArray(hosts)) {
-    hosts.forEach(host => {
-      if (host.userId) {
-        autoRegisteredUsers.add(host.userId);
-      }
-    });
-  }
-
-  // Add volunteers
-  if (volunteers && Array.isArray(volunteers)) {
-    volunteers.forEach(volunteer => {
-      if (volunteer.userId) {
-        autoRegisteredUsers.add(volunteer.userId);
-      }
-    });
-  }
-
-  const registeredUsers = Array.from(autoRegisteredUsers);
-  const attendees = registeredUsers.length;
 
   const meetup = {
     id,
@@ -441,9 +355,9 @@ async function createMeetup(event) {
     meetupUrl: meetupUrl || undefined,
     image: image || undefined,
     status,
-    attendees,
+    attendees: 0,
     maxAttendees: maxAttendees ? parseInt(maxAttendees) : undefined,
-    registeredUsers,
+    registeredUsers: [],
     ...(type === 'skill-sprint' && sprintId ? { sprintId } : {}),
     ...(type === 'circles' && certificationGroupId ? { certificationGroupId } : {}),
     ...(type === 'college-champ' && collegeId ? { collegeId } : {}),
@@ -468,47 +382,29 @@ async function createMeetup(event) {
     Item: meetup
   }));
 
-  // If college-champ type, add event to college's hostedEvents
+  await register(docClient, { kind: 'meetup', id, userIds: teamOf(meetup), source: 'team' });
+
+  // A College Champ event also shows on the college's page
   if (type === 'college-champ' && collegeId) {
     try {
-      const COLLEGES_TABLE = process.env.COLLEGES_TABLE_NAME || 'awsug-colleges';
-
-      // Get college
-      const college = await docClient.send(new GetCommand({
+      await docClient.send(new UpdateCommand({
         TableName: COLLEGES_TABLE,
-        Key: { id: collegeId }
+        Key: { id: collegeId },
+        UpdateExpression: 'SET hostedEvents = list_append(if_not_exists(hostedEvents, :empty), :events), updatedAt = :now',
+        ConditionExpression: 'attribute_exists(id)',
+        ExpressionAttributeValues: {
+          ':empty': [],
+          ':events': [{ id, title, description: description || '', date, type: 'meetup', attendees: 0, pointsAwarded: 0, status: 'upcoming' }],
+          ':now': now
+        }
       }));
-
-      if (college.Item) {
-        const hostedEvents = college.Item.hostedEvents || [];
-        hostedEvents.push({
-          id,
-          title,
-          description: description || '',
-          date,
-          type: 'meetup',
-          attendees: 0,
-          pointsAwarded: 0,
-          status: 'upcoming'
-        });
-
-        await docClient.send(new UpdateCommand({
-          TableName: COLLEGES_TABLE,
-          Key: { id: collegeId },
-          UpdateExpression: 'SET hostedEvents = :events, updatedAt = :updatedAt',
-          ExpressionAttributeValues: {
-            ':events': hostedEvents,
-            ':updatedAt': now
-          }
-        }));
-      }
     } catch (error) {
       console.error('Error adding event to college:', error);
       // Don't fail the meetup creation if college update fails
     }
   }
 
-  return createResponse(201, { meetup });
+  return createResponse(201, { meetup: await meetupFor(event, id) });
 }
 
 // Update meetup
@@ -524,6 +420,8 @@ async function updateMeetup(id, event) {
   if (!existing.Item) {
     return createResponse(404, { error: 'Meetup not found' });
   }
+
+  if (await changesPoints(event, body, existing.Item)) return createResponse(403, POINTS_REFUSED);
 
   // Build update expression
   const updateExpressions = [];
@@ -546,66 +444,6 @@ async function updateMeetup(id, event) {
       expressionAttributeValues[`:${field}`] = body[field];
     }
   });
-
-  // Auto-register organizers, speakers, and volunteers when they are updated
-  if (body.speakers || body.hosts || body.volunteers) {
-    const autoRegisteredUsers = new Set(existing.Item.registeredUsers || []);
-
-    // Add speakers (skip pending/declined invitations — they register on accept)
-    if (body.speakers && Array.isArray(body.speakers)) {
-      body.speakers.forEach(speaker => {
-        if (speaker.userId && isActiveSpeakerEntry(speaker)) {
-          autoRegisteredUsers.add(speaker.userId);
-        }
-      });
-    } else if (existing.Item.speakers) {
-      // Keep existing (accepted/direct) speakers registered
-      existing.Item.speakers.forEach(speaker => {
-        if (speaker.userId && isActiveSpeakerEntry(speaker)) {
-          autoRegisteredUsers.add(speaker.userId);
-        }
-      });
-    }
-
-    // Add hosts (organizers)
-    if (body.hosts && Array.isArray(body.hosts)) {
-      body.hosts.forEach(host => {
-        if (host.userId) {
-          autoRegisteredUsers.add(host.userId);
-        }
-      });
-    } else if (existing.Item.hosts) {
-      // Keep existing hosts registered
-      existing.Item.hosts.forEach(host => {
-        if (host.userId) {
-          autoRegisteredUsers.add(host.userId);
-        }
-      });
-    }
-
-    // Add volunteers
-    if (body.volunteers && Array.isArray(body.volunteers)) {
-      body.volunteers.forEach(volunteer => {
-        if (volunteer.userId) {
-          autoRegisteredUsers.add(volunteer.userId);
-        }
-      });
-    } else if (existing.Item.volunteers) {
-      // Keep existing volunteers registered
-      existing.Item.volunteers.forEach(volunteer => {
-        if (volunteer.userId) {
-          autoRegisteredUsers.add(volunteer.userId);
-        }
-      });
-    }
-
-    const registeredUsers = Array.from(autoRegisteredUsers);
-    updateExpressions.push('registeredUsers = :registeredUsers');
-    expressionAttributeValues[':registeredUsers'] = registeredUsers;
-
-    updateExpressions.push('attendees = :attendees');
-    expressionAttributeValues[':attendees'] = registeredUsers.length;
-  }
 
   // Handle linkage fields (sprintId, certificationGroupId, collegeId, cloudClubId):
   // - value provided  -> set it
@@ -672,14 +510,12 @@ async function updateMeetup(id, event) {
   }
 
   await docClient.send(new UpdateCommand(updateParams));
+  // Added after the save, so nobody who signed up meanwhile is dropped.
+  if (body.speakers || body.hosts || body.volunteers) {
+    await register(docClient, { kind: 'meetup', id, userIds: teamOf({ ...existing.Item, ...body }), source: 'team' });
+  }
 
-  // Fetch updated meetup
-  const updated = await docClient.send(new GetCommand({
-    TableName: MEETUPS_TABLE,
-    Key: { id }
-  }));
-
-  return createResponse(200, { meetup: updated.Item });
+  return createResponse(200, { meetup: await meetupFor(event, id) });
 }
 
 // Publish/unpublish meetup
@@ -725,77 +561,65 @@ async function publishMeetup(id, event) {
     }
   }));
 
-  // Fetch updated meetup
-  const updated = await docClient.send(new GetCommand({
-    TableName: MEETUPS_TABLE,
-    Key: { id }
-  }));
-
-  return createResponse(200, { meetup: updated.Item });
+  return createResponse(200, { meetup: await meetupFor(event, id) });
 }
 
-// Register user for meetup
+// Register the caller for a meetup
 async function registerForMeetup(id, event) {
-  const body = typeof event.body === 'string' ? JSON.parse(event.body) : event.body;
-  const { userId } = body;
-
-  if (!userId) {
-    return createResponse(400, { error: 'Missing required field: userId' });
-  }
-
-  // Check if meetup exists
-  const existing = await docClient.send(new GetCommand({
-    TableName: MEETUPS_TABLE,
-    Key: { id }
-  }));
-
-  if (!existing.Item) {
+  const meetup = await readMeetup(id);
+  if (!meetup || (meetup.status === 'draft' && !(await callerIsTeam(event)))) {
     return createResponse(404, { error: 'Meetup not found' });
   }
-
-  const meetup = existing.Item;
-
-  // Check if user is already registered
-  const registeredUsers = meetup.registeredUsers || [];
-  if (registeredUsers.includes(userId)) {
-    return createResponse(200, {
-      meetup: meetup,
-      message: 'User already registered',
-      alreadyRegistered: true
-    });
-  }
-
-  // Check if meetup is at capacity
-  if (meetup.maxAttendees && registeredUsers.length >= meetup.maxAttendees) {
-    return createResponse(400, { error: 'Meetup is at full capacity' });
-  }
-
-  // Add user to registeredUsers array and increment attendees
-  const updatedRegisteredUsers = [...registeredUsers, userId];
-  const newAttendeesCount = updatedRegisteredUsers.length;
-
-  await docClient.send(new UpdateCommand({
-    TableName: MEETUPS_TABLE,
-    Key: { id },
-    UpdateExpression: 'SET registeredUsers = :registeredUsers, attendees = :attendees, updatedAt = :updatedAt',
-    ExpressionAttributeValues: {
-      ':registeredUsers': updatedRegisteredUsers,
-      ':attendees': newAttendeesCount,
-      ':updatedAt': new Date().toISOString()
-    }
-  }));
-
-  // Fetch updated meetup
-  const updated = await docClient.send(new GetCommand({
-    TableName: MEETUPS_TABLE,
-    Key: { id }
-  }));
-
-  return createResponse(200, {
-    meetup: updated.Item,
-    message: 'Successfully registered for meetup',
-    alreadyRegistered: false
+  const result = await register(docClient, {
+    kind: 'meetup', id, userIds: [callerId(event)], capacity: Number(meetup.maxAttendees) || 0,
   });
+  if (result.status === 'not_found') return createResponse(404, { error: 'Meetup not found' });
+  if (result.status === 'full') return createResponse(400, { error: 'Meetup is at full capacity' });
+  const alreadyRegistered = result.added.length === 0;
+  return createResponse(200, {
+    meetup: await meetupFor(event, id),
+    message: alreadyRegistered ? 'User already registered' : 'Successfully registered for meetup',
+    alreadyRegistered
+  });
+}
+
+/**
+ * Change a meetup's speakers. `change` gets the current list and returns the
+ * new one, or a response to send instead. It runs again if someone else
+ * changed the list in between.
+ */
+async function changeSpeakers(id, change) {
+  for (let attempt = 1; ; attempt += 1) {
+    const meetup = await readMeetup(id);
+    if (!meetup) return { response: createResponse(404, { error: 'Meetup not found' }) };
+    const outcome = await change(Array.isArray(meetup.speakers) ? meetup.speakers : [], meetup);
+    if (!Array.isArray(outcome)) return { response: outcome };
+    try {
+      await docClient.send(new UpdateCommand({
+        TableName: MEETUPS_TABLE,
+        Key: { id },
+        UpdateExpression: 'SET speakers = :speakers, updatedAt = :now',
+        ConditionExpression: meetup.speakers === undefined ? 'attribute_not_exists(speakers)' : 'speakers = :was',
+        ExpressionAttributeValues: {
+          ':speakers': outcome,
+          ':now': new Date().toISOString(),
+          ...(meetup.speakers === undefined ? {} : { ':was': meetup.speakers }),
+        },
+      }));
+      return { meetup: { ...meetup, speakers: outcome } };
+    } catch (error) {
+      if (error.name !== 'ConditionalCheckFailedException' || attempt >= 8) throw error;
+    }
+  }
+}
+
+/** Is the signed-in caller the person this invitation was emailed to? */
+async function isInvitee(event, speaker, profile) {
+  const invited = String(speaker.invitedEmail || speaker.email || '').trim().toLowerCase();
+  if (!invited) return true;
+  const claims = event.verifiedClaims || {};
+  const email = claims.email || profile?.email || '';
+  return String(email).toLowerCase() === invited;
 }
 
 // ============== Speaker invitations + code of conduct ==============
@@ -805,7 +629,7 @@ const APP_BASE_URL = (process.env.APP_URL || 'https://www.awsugmdu.in').replace(
 // Invite a speaker to a meetup. Records a pending speaker entry with an invite
 // token and emails the invitee a link to review the code of conduct and accept.
 // Does NOT add them to the active speaker list until they accept.
-// Authorization is enforced by the route gate (meetups:update) in shared/auth.js.
+// For organisers and volunteers.
 async function inviteSpeaker(id, event) {
   const body = typeof event.body === 'string' ? JSON.parse(event.body) : event.body;
   const { email, name, topic, sessionDetails, userId } = body || {};
@@ -815,63 +639,36 @@ async function inviteSpeaker(id, event) {
   }
   const normalizedEmail = email.trim().toLowerCase();
 
-  const existing = await docClient.send(new GetCommand({
-    TableName: MEETUPS_TABLE,
-    Key: { id }
-  }));
-  if (!existing.Item) {
-    return createResponse(404, { error: 'Meetup not found' });
-  }
-  const meetup = existing.Item;
-  const speakers = Array.isArray(meetup.speakers) ? [...meetup.speakers] : [];
-
-  // If this email is already an accepted speaker, don't re-invite.
-  const already = speakers.find(s =>
-    (s.invitedEmail && s.invitedEmail.toLowerCase() === normalizedEmail) ||
-    (s.email && s.email.toLowerCase() === normalizedEmail)
-  );
-  if (already && already.inviteStatus === 'accepted') {
-    return createResponse(200, {
-      meetup,
-      message: 'This speaker has already accepted an invitation for this meetup',
-      inviteUrl: `${APP_BASE_URL}/speaker-invite/${id}/${already.inviteToken || ''}`,
-      emailSent: false,
-    });
-  }
-
   const token = crypto.randomBytes(24).toString('hex');
   const now = new Date().toISOString();
-
-  const speakerEntry = {
-    id: already ? already.id : `speaker-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`,
-    userId: userId || (already ? already.userId : undefined),
-    name: name || (already ? already.name : normalizedEmail.split('@')[0]),
-    photo: already ? (already.photo || '') : '',
-    designation: already ? (already.designation || '') : '',
-    topic: topic || (already ? already.topic : '') || '',
-    sessionDetails: sessionDetails || (already ? already.sessionDetails : '') || '',
-    invitedEmail: normalizedEmail,
-    inviteToken: token,
-    inviteStatus: 'pending',
-    invitedAt: now,
-  };
-
-  let updatedSpeakers;
-  if (already) {
-    updatedSpeakers = speakers.map(s => (s.id === already.id ? speakerEntry : s));
-  } else {
-    updatedSpeakers = [...speakers, speakerEntry];
-  }
-
-  await docClient.send(new UpdateCommand({
-    TableName: MEETUPS_TABLE,
-    Key: { id },
-    UpdateExpression: 'SET speakers = :speakers, updatedAt = :updatedAt',
-    ExpressionAttributeValues: {
-      ':speakers': updatedSpeakers,
-      ':updatedAt': now,
-    },
-  }));
+  let speakerEntry;
+  const { response, meetup } = await changeSpeakers(id, async (speakers) => {
+    const already = speakers.find(s => [s.invitedEmail, s.email].some(e => e && e.toLowerCase() === normalizedEmail));
+    // If this email is already an accepted speaker, don't re-invite.
+    if (already && already.inviteStatus === 'accepted') {
+      return createResponse(200, {
+        meetup: await meetupFor(event, id),
+        message: 'This speaker has already accepted an invitation for this meetup',
+        inviteUrl: `${APP_BASE_URL}/speaker-invite/${id}/${already.inviteToken || ''}`,
+        emailSent: false,
+      });
+    }
+    speakerEntry = {
+      id: already?.id || `speaker-${Date.now()}-${Math.random().toString(36).slice(2, 11)}`,
+      userId: userId || already?.userId,
+      name: name || already?.name || normalizedEmail.split('@')[0],
+      photo: already?.photo || '',
+      designation: already?.designation || '',
+      topic: topic || already?.topic || '',
+      sessionDetails: sessionDetails || already?.sessionDetails || '',
+      invitedEmail: normalizedEmail,
+      inviteToken: token,
+      inviteStatus: 'pending',
+      invitedAt: now,
+    };
+    return already ? speakers.map(s => (s === already ? speakerEntry : s)) : [...speakers, speakerEntry];
+  });
+  if (response) return response;
 
   const inviteUrl = `${APP_BASE_URL}/speaker-invite/${id}/${token}`;
   const eventDateStr = meetup.date
@@ -900,7 +697,7 @@ async function inviteSpeaker(id, event) {
   });
 
   return createResponse(200, {
-    meetup: { ...meetup, speakers: updatedSpeakers },
+    meetup: await meetupFor(event, id),
     message: 'Speaker invitation sent',
     inviteUrl,
     emailSent: !!(sendResult && sendResult.ok),
@@ -957,143 +754,72 @@ async function respondToSpeakerInvite(id, token, event) {
 // bypassing the Meetup.com membership gate (the organiser invite is the trust
 // signal here).
 async function acceptSpeakerInvite(id, token, event) {
-  const body = typeof event.body === 'string' ? JSON.parse(event.body) : (event.body || {});
-  const { userId, agreedToCodeOfConduct, codeOfConductVersion } = body;
-
-  if (!token) return createResponse(400, { error: 'Missing invite token' });
-  if (!userId) return createResponse(400, { error: 'Missing userId' });
-  if (!agreedToCodeOfConduct) {
+  const body = (typeof event.body === 'string' ? JSON.parse(event.body) : event.body) || {};
+  const userId = callerId(event);
+  if (!userId) return createResponse(401, { error: 'Please sign in to accept this invitation.' });
+  if (!body.agreedToCodeOfConduct) {
     return createResponse(400, { error: 'You must agree to the Speaker Code of Conduct to accept' });
   }
 
-  // The authenticated caller must be the user accepting on their own behalf.
-  const callerId = event.userContext && event.userContext.userId;
-  if (callerId && callerId !== userId) {
-    return createResponse(403, { error: 'You can only accept an invitation for your own account' });
-  }
-
-  const result = await docClient.send(new GetCommand({
-    TableName: MEETUPS_TABLE,
-    Key: { id }
-  }));
-  if (!result.Item) {
-    return createResponse(404, { error: 'Meetup not found' });
-  }
-  const meetup = result.Item;
-  const speakers = Array.isArray(meetup.speakers) ? [...meetup.speakers] : [];
-  const idx = speakers.findIndex(s => s.inviteToken === token);
-  if (idx === -1) {
-    return createResponse(404, { error: 'Invitation not found or no longer valid' });
-  }
-
-  const speaker = speakers[idx];
-  if (speaker.inviteStatus === 'declined') {
-    return createResponse(400, { error: 'This invitation was declined and can no longer be accepted' });
-  }
-
-  // Fetch the accepting user's profile to validate the email matches and to
-  // enrich the speaker entry with their details.
-  let userProfile = null;
-  try {
-    const userResult = await docClient.send(new GetCommand({
-      TableName: USERS_TABLE,
-      Key: { userId },
-    }));
-    userProfile = userResult.Item || null;
-  } catch (err) {
-    console.error('Failed to load accepting user profile:', err);
-  }
-
-  if (!userProfile) {
+  const { Item: profile } = await docClient.send(new GetCommand({ TableName: USERS_TABLE, Key: { userId } }));
+  if (!profile) {
     return createResponse(404, { error: 'Your user profile was not found. Please complete your sign up first.' });
   }
 
-  const invitedEmail = (speaker.invitedEmail || speaker.email || '').toLowerCase();
-  const profileEmail = (userProfile.email || '').toLowerCase();
-  if (invitedEmail && profileEmail && invitedEmail !== profileEmail) {
-    return createResponse(403, {
-      error: `This invitation was sent to ${speaker.invitedEmail}. Please sign in with that email address to accept.`,
-    });
-  }
-
   const now = new Date().toISOString();
-  speakers[idx] = {
-    ...speaker,
-    userId,
-    name: userProfile.name || speaker.name,
-    photo: userProfile.avatar || speaker.photo || '',
-    designation: userProfile.designation || speaker.designation || '',
-    company: userProfile.companyName || userProfile.company || speaker.company,
-    linkedIn: userProfile.linkedIn || speaker.linkedIn,
-    inviteStatus: 'accepted',
-    respondedAt: now,
-    codeOfConductAgreedAt: now,
-    codeOfConductVersion: codeOfConductVersion || null,
-  };
+  const { response } = await changeSpeakers(id, async (speakers) => {
+    const speaker = speakers.find(s => s.inviteToken === token);
+    if (!speaker) return createResponse(404, { error: 'Invitation not found or no longer valid' });
+    if (!(await isInvitee(event, speaker, profile))) {
+      return createResponse(403, {
+        error: `This invitation was sent to ${speaker.invitedEmail || speaker.email}. Please sign in with that email address to accept.`,
+      });
+    }
+    if (speaker.inviteStatus === 'declined') {
+      return createResponse(400, { error: 'This invitation was declined and can no longer be accepted' });
+    }
+    if (speaker.inviteStatus === 'accepted' && speaker.userId === userId) return speakers;
+    if (speaker.inviteStatus === 'accepted') return createResponse(400, { error: 'This invitation was already accepted' });
+    return speakers.map(s => (s !== speaker ? s : {
+      ...speaker,
+      userId,
+      name: profile.name || speaker.name,
+      photo: profile.avatar || speaker.photo || '',
+      designation: profile.designation || speaker.designation || '',
+      company: profile.companyName || profile.company || speaker.company,
+      linkedIn: profile.linkedIn || speaker.linkedIn,
+      inviteStatus: 'accepted',
+      respondedAt: now,
+      codeOfConductAgreedAt: now,
+      codeOfConductVersion: body.codeOfConductVersion || null,
+    }));
+  });
+  if (response) return response;
 
   // Register the speaker for the meetup (bypasses Meetup.com verification).
-  const registeredUsers = new Set(meetup.registeredUsers || []);
-  registeredUsers.add(userId);
-  const updatedRegisteredUsers = Array.from(registeredUsers);
-
-  await docClient.send(new UpdateCommand({
-    TableName: MEETUPS_TABLE,
-    Key: { id },
-    UpdateExpression: 'SET speakers = :speakers, registeredUsers = :registeredUsers, attendees = :attendees, updatedAt = :updatedAt',
-    ExpressionAttributeValues: {
-      ':speakers': speakers,
-      ':registeredUsers': updatedRegisteredUsers,
-      ':attendees': updatedRegisteredUsers.length,
-      ':updatedAt': now,
-    },
-  }));
-
-  const updated = await docClient.send(new GetCommand({
-    TableName: MEETUPS_TABLE,
-    Key: { id }
-  }));
-
+  await register(docClient, { kind: 'meetup', id, userIds: [userId], source: 'speaker' });
   return createResponse(200, {
-    meetup: updated.Item,
+    // Other invitations and unpublished plans on it are for the team.
+    meetup: (await meetupFor(event, id)) || publicMeetup(await withPeople(docClient, 'meetup', await readMeetup(id))),
     message: 'Invitation accepted. You are confirmed as a speaker.',
   });
 }
 
-// Public: speaker declines the invitation.
+// Authenticated: the invited speaker declines the invitation.
 async function declineSpeakerInvite(id, token, event) {
-  if (!token) return createResponse(400, { error: 'Missing invite token' });
-
-  const result = await docClient.send(new GetCommand({
-    TableName: MEETUPS_TABLE,
-    Key: { id }
-  }));
-  if (!result.Item) {
-    return createResponse(404, { error: 'Meetup not found' });
-  }
-  const meetup = result.Item;
-  const speakers = Array.isArray(meetup.speakers) ? [...meetup.speakers] : [];
-  const idx = speakers.findIndex(s => s.inviteToken === token);
-  if (idx === -1) {
-    return createResponse(404, { error: 'Invitation not found or no longer valid' });
-  }
-  if (speakers[idx].inviteStatus === 'accepted') {
-    return createResponse(400, { error: 'This invitation was already accepted and cannot be declined here' });
-  }
-
-  const now = new Date().toISOString();
-  speakers[idx] = { ...speakers[idx], inviteStatus: 'declined', respondedAt: now };
-
-  await docClient.send(new UpdateCommand({
-    TableName: MEETUPS_TABLE,
-    Key: { id },
-    UpdateExpression: 'SET speakers = :speakers, updatedAt = :updatedAt',
-    ExpressionAttributeValues: {
-      ':speakers': speakers,
-      ':updatedAt': now,
-    },
-  }));
-
-  return createResponse(200, { message: 'Invitation declined' });
+  if (!callerId(event)) return createResponse(401, { error: 'Please sign in to decline this invitation.' });
+  const { response } = await changeSpeakers(id, async (speakers) => {
+    const speaker = speakers.find(s => s.inviteToken === token);
+    if (!speaker) return createResponse(404, { error: 'Invitation not found or no longer valid' });
+    if (!(await isInvitee(event, speaker)) && !(await callerIsTeam(event))) {
+      return createResponse(403, { error: 'This invitation was sent to a different email address.' });
+    }
+    if (speaker.inviteStatus === 'accepted') {
+      return createResponse(400, { error: 'This invitation was already accepted and cannot be declined here' });
+    }
+    return speakers.map(s => (s === speaker ? { ...s, inviteStatus: 'declined', respondedAt: new Date().toISOString() } : s));
+  });
+  return response || createResponse(200, { message: 'Invitation declined' });
 }
 
 // Minimal HTML escaper for values interpolated into email bodies.
@@ -1112,122 +838,35 @@ function isActiveSpeakerEntry(speaker) {
   return !speaker.inviteStatus || speaker.inviteStatus === 'accepted';
 }
 
-// Roles allowed to see speaker invitation internals (tokens, invited emails,
-// pending/declined entries, code-of-conduct timestamps).
-const ORGANISER_ROLES = ['admin', 'organiser', 'volunteer'];
+// What everyone but the team sees of a meetup. A new field stays private until
+// it is added here.
+const PUBLIC_MEETUP_FIELDS = [
+  'id', 'title', 'description', 'richDescription', 'date', 'time', 'endDate', 'duration', 'type', 'status', 'location', 'meetingLink',
+  'meetupUrl', 'image', 'attendees', 'maxAttendees', 'registeredUsers', 'attendedUsers', 'sprintId', 'certificationGroupId', 'collegeId',
+  'cloudClubId', 'hackathonId', 'sessionPoints', 'speakerPoints', 'volunteerPoints', 'hostPoints', 'attendeePoints', 'feedbackEnabled',
+  'eventPhotos', 'eventReport', 'createdAt', 'updatedAt',
+];
+const PUBLIC_PERSON_FIELDS = ['id', 'uniqueLink', 'userId', 'name', 'photo', 'designation', 'company', 'topic', 'bio', 'linkedIn', 'sessionDetails'];
+const pick = (from, fields) => Object.fromEntries(fields.filter(f => from?.[f] !== undefined).map(f => [f, from[f]]));
 
-// Determine whether the caller is an organiser, based on the Authorization
-// header. Returns false for anonymous/public callers. Never throws.
-async function callerIsOrganiser(event) {
-  try {
-    const authHeader = event.headers?.Authorization || event.headers?.authorization;
-    const userId = extractUserId(authHeader);
-    if (!userId) return false;
-    const roles = await getUserRoles(userId, USERS_TABLE);
-    if (Array.isArray(roles) && roles.some(r => ORGANISER_ROLES.includes(r))) return true;
-    return await callerIsAdmin(event);
-  } catch (err) {
-    console.error('callerIsOrganiser check failed:', err);
-    return false;
-  }
-}
-
-// Strip sensitive speaker-invitation fields and drop not-yet-accepted invitees
-// from a meetup before returning it to a non-organiser (public) viewer.
-function sanitizeMeetupForPublic(fullMeetup) {
-  if (!fullMeetup) return fullMeetup;
-  const { socialPlan, ...meetup } = fullMeetup; // for organisers only
-  if (!Array.isArray(meetup.speakers)) return meetup;
-  const speakers = meetup.speakers
-    .filter(isActiveSpeakerEntry)
-    .map(({ inviteToken, invitedEmail, inviteStatus, invitedAt, respondedAt,
-            codeOfConductAgreedAt, codeOfConductVersion, ...rest }) => rest);
-  return { ...meetup, speakers };
+function publicMeetup(meetup) {
+  const people = (list) => (Array.isArray(list) ? list : []).filter(Boolean).map(p => pick(p, PUBLIC_PERSON_FIELDS));
+  return {
+    ...pick(meetup, PUBLIC_MEETUP_FIELDS),
+    speakers: people((meetup.speakers || []).filter(isActiveSpeakerEntry)),
+    hosts: people(meetup.hosts),
+    volunteers: people(meetup.volunteers),
+  };
 }
 
 // Get meetup participants
-async function getMeetupParticipants(id) {
-  // Check if meetup exists
-  const meetupResult = await docClient.send(new GetCommand({
-    TableName: MEETUPS_TABLE,
-    Key: { id }
-  }));
+async function getMeetupParticipants(id, event) {
+  const meetup = await meetupFor(event, id);
+  if (!meetup) return createResponse(404, { error: 'Meetup not found' });
 
-  if (!meetupResult.Item) {
-    return createResponse(404, { error: 'Meetup not found' });
-  }
-
-  const meetup = meetupResult.Item;
-  const registeredUsers = meetup.registeredUsers || [];
-
-  if (registeredUsers.length === 0) {
-    return createResponse(200, { participants: [] });
-  }
-
-  // Fetch user details for all registered users in batches (BatchGetItem
-  // supports up to 100 keys per request). This replaces the previous
-  // one-GetItem-per-user loop, which caused a multi-second delay for large
-  // participant lists.
-  const USERS_TABLE = process.env.USERS_TABLE_NAME || 'awsug-users';
-
-  // De-duplicate userIds while preserving first-seen order
-  const uniqueUserIds = [...new Set(registeredUsers)];
-
-  // Map userId -> user item so we can return results in registration order
-  const userById = new Map();
-
-  // Chunk into groups of 100 (BatchGetItem hard limit)
-  for (let i = 0; i < uniqueUserIds.length; i += 100) {
-    const chunk = uniqueUserIds.slice(i, i + 100);
-    let keys = chunk.map(userId => ({ userId }));
-
-    // Retry any UnprocessedKeys with simple backoff
-    let attempt = 0;
-    while (keys.length > 0) {
-      try {
-        const resp = await docClient.send(new BatchGetCommand({
-          RequestItems: {
-            [USERS_TABLE]: { Keys: keys }
-          }
-        }));
-
-        const returned = (resp.Responses && resp.Responses[USERS_TABLE]) || [];
-        for (const user of returned) {
-          userById.set(user.userId, user);
-        }
-
-        const unprocessed = resp.UnprocessedKeys
-          && resp.UnprocessedKeys[USERS_TABLE]
-          && resp.UnprocessedKeys[USERS_TABLE].Keys;
-
-        keys = unprocessed && unprocessed.length > 0 ? unprocessed : [];
-
-        if (keys.length > 0 && ++attempt <= 5) {
-          await new Promise(r => setTimeout(r, 50 * attempt));
-        } else if (keys.length > 0) {
-          console.error(`Giving up on ${keys.length} unprocessed user keys after ${attempt} retries`);
-          break;
-        }
-      } catch (error) {
-        console.error('Error batch-fetching users:', error);
-        // Fall back to individual GetItem calls (in parallel) so a BatchGetItem
-        // failure never silently returns an incomplete participant list.
-        const fallback = await Promise.all(keys.map(async (key) => {
-          try {
-            const r = await docClient.send(new GetCommand({ TableName: USERS_TABLE, Key: key }));
-            return r.Item || null;
-          } catch (e) {
-            console.error(`Error fetching user ${key.userId}:`, e);
-            return null;
-          }
-        }));
-        for (const user of fallback) {
-          if (user) userById.set(user.userId, user);
-        }
-        keys = [];
-      }
-    }
-  }
+  const uniqueUserIds = [...new Set(meetup.registeredUsers || [])];
+  const users = await batchGet(docClient, USERS_TABLE, uniqueUserIds.map(userId => ({ userId })));
+  const userById = new Map(users.map(u => [u.userId, u]));
 
   // Build participant list in original registration order, skipping any
   // userIds that no longer resolve to a user record.
@@ -1265,6 +904,8 @@ async function deleteMeetup(id) {
     TableName: MEETUPS_TABLE,
     Key: { id }
   }));
+
+  await removeEvent(docClient, 'meetup', id);
 
   return createResponse(200, { message: 'Meetup deleted successfully' });
 }
@@ -1304,22 +945,15 @@ function isMeetupVerified(user) {
 // paginated scan is used. This is acceptable for the group's current scale.
 async function buildMemberIdIndex() {
   const map = new Map();
-  let lastKey;
-  do {
-    const resp = await docClient.send(new ScanCommand({
-      TableName: USERS_TABLE,
-      ProjectionExpression: 'userId, email, #nm, points, redeemablePoints, meetupEmail, meetupVerified, meetupVerificationStatus, pointActivities, activities',
-      ExpressionAttributeNames: { '#nm': 'name' },
-      ExclusiveStartKey: lastKey,
-    }));
-    for (const item of resp.Items || []) {
-      const memberId = extractMeetupMemberId(item.meetupEmail);
-      if (memberId && !map.has(memberId)) {
-        map.set(memberId, item);
-      }
-    }
-    lastKey = resp.LastEvaluatedKey;
-  } while (lastKey);
+  const users = await scanAll(docClient, {
+    TableName: USERS_TABLE,
+    ProjectionExpression: 'userId, email, #nm, meetupEmail, meetupVerified, meetupVerificationStatus, pointActivities, activities',
+    ExpressionAttributeNames: { '#nm': 'name' },
+  });
+  for (const item of users) {
+    const memberId = extractMeetupMemberId(item.meetupEmail);
+    if (memberId && !map.has(memberId)) map.set(memberId, item);
+  }
   return map;
 }
 
@@ -1384,92 +1018,30 @@ async function sendThankYouEmailsThrottled(queue, meetup) {
   console.log(`Attendance thank-you emails dispatched: ${sent}/${queue.length}`);
 }
 
-// Atomically award attendance points to a user for a meetup, exactly once.
+// Award attendance points to a member for a meetup, exactly once: the CSV
+// import and the feedback form use the same ledger key, and `onceIn` covers
+// awards made before the ledger existed.
 //
-// Idempotency is enforced at the database level: each award adds the meetup ID
-// to a per-user string set (attendedMeetupIds) under a ConditionExpression that
-// the meetup ID is not already present. Concurrent attempts (e.g. a CSV import
-// and a feedback submission landing at the same time) therefore cannot
-// double-award - the first write wins and any subsequent one fails the
-// condition. Point/redeemable increments use additive server-side expressions
-// so they remain correct regardless of read staleness.
-//
-// Returns { status: 'awarded', newTotal, pointActivity } on success,
-// or { status: 'already' } if points were already awarded for this meetup.
-async function awardAttendancePointsAtomic(user, meetup, meetupId, points, opts = {}) {
-  const userId = user.userId;
+// Returns { status: 'awarded', newTotal, newRedeemable, pointActivity }, or
+// { status: 'already' } if points were already awarded for this meetup.
+async function awardAttendancePoints(user, meetup, points, { reason, awardedBy, source } = {}) {
+  // Awards from before attendedMeetupIds only left this activity.
+  if ((user.activities || []).some(a => a.type === 'meetup_attended' && a.meetupId === meetup.id)) return { status: 'already' };
   const now = new Date().toISOString();
-
-  // Legacy idempotency guard: awards made before attendedMeetupIds existed only
-  // left a meetup_attended activity. Honour that so a re-run doesn't double-award
-  // users who earned points under the previous implementation.
-  const existingActivities = Array.isArray(user.activities) ? user.activities : [];
-  if (existingActivities.some(a => a.type === 'meetup_attended' && a.meetupId === meetupId)) {
-    return { status: 'already' };
-  }
-
-  const pointActivity = {
-    id: `pa-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`,
-    userId,
+  const result = await changePoints(docClient, {
+    userId: user.userId,
     points,
-    reason: opts.reason || `Attended ${meetup.title}`,
+    reason: reason || `Attended ${meetup.title}`,
     type: 'event',
-    awardedBy: opts.awardedBy || 'system',
-    awardedAt: now,
-  };
-
-  const activity = {
-    type: 'meetup_attended',
-    meetupId,
-    meetupTitle: meetup.title,
-    points,
-    timestamp: now,
-  };
-  if (opts.source) {
-    activity.source = opts.source;
-  }
-
-  // Baseline only used if redeemablePoints doesn't exist yet (legacy users):
-  // mirrors the historic `redeemablePoints ?? points` semantics.
-  const redeemBaseline = user.redeemablePoints != null
-    ? user.redeemablePoints
-    : (user.points || 0);
-
-  try {
-    const result = await docClient.send(new UpdateCommand({
-      TableName: USERS_TABLE,
-      Key: { userId },
-      UpdateExpression:
-        'SET points = if_not_exists(points, :zero) + :p, ' +
-        'redeemablePoints = if_not_exists(redeemablePoints, :rb) + :p, ' +
-        'activities = list_append(if_not_exists(activities, :empty), :actList), ' +
-        'pointActivities = list_append(if_not_exists(pointActivities, :empty), :paList), ' +
-        'updatedAt = :now ' +
-        'ADD attendedMeetupIds :midSet',
-      ConditionExpression: 'attribute_not_exists(attendedMeetupIds) OR NOT contains(attendedMeetupIds, :mid)',
-      ExpressionAttributeValues: {
-        ':p': points,
-        ':zero': 0,
-        ':rb': redeemBaseline,
-        ':empty': [],
-        ':actList': [activity],
-        ':paList': [pointActivity],
-        ':now': now,
-        ':midSet': new Set([meetupId]),
-        ':mid': meetupId,
-      },
-      ReturnValues: 'UPDATED_NEW',
-    }));
-
-    const newTotal = result.Attributes?.points ?? ((user.points || 0) + points);
-    const newRedeemable = result.Attributes?.redeemablePoints ?? (redeemBaseline + points);
-    return { status: 'awarded', newTotal, newRedeemable, pointActivity };
-  } catch (err) {
-    if (err.name === 'ConditionalCheckFailedException') {
-      return { status: 'already' };
-    }
-    throw err;
-  }
+    awardedBy,
+    now,
+    entryKey: `meetup#${meetup.id}#attended`,
+    onceIn: { set: 'attendedMeetupIds', value: meetup.id },
+    activity: { type: 'meetup_attended', meetupId: meetup.id, meetupTitle: meetup.title, points, timestamp: now, ...(source ? { source } : {}) },
+  });
+  if (result.status === 'already') return { status: 'already' };
+  if (result.status !== 'done') throw new Error(`Could not award points: ${result.status}`);
+  return { status: 'awarded', newTotal: result.total, newRedeemable: result.redeemable, pointActivity: result.pointActivity };
 }
 
 // Mark attendance for meetup (by Meetup member ID).
@@ -1493,10 +1065,13 @@ async function markAttendance(id, event) {
 
   const meetup = meetupResult.Item;
 
-  // Default points: explicit body value > meetup.attendeePoints > 50 (legacy default)
-  const pointsPerAttendee = body.pointsPerAttendee != null
-    ? body.pointsPerAttendee
-    : (meetup.attendeePoints != null ? meetup.attendeePoints : 50);
+  // The event's own setting, or 50. Only an organiser may award another amount.
+  const usual = meetup.attendeePoints != null ? Number(meetup.attendeePoints) : 50;
+  const pointsPerAttendee = body.pointsPerAttendee != null ? Number(body.pointsPerAttendee) : usual;
+  if (!Number.isInteger(pointsPerAttendee) || pointsPerAttendee < 0) {
+    return createResponse(400, { error: 'Points must be a whole number, 0 or more' });
+  }
+  if (pointsPerAttendee !== usual && !(await callerIsAdmin(event))) return createResponse(403, POINTS_REFUSED);
 
   // Normalize and de-duplicate incoming member IDs
   const memberIds = [...new Set(
@@ -1520,9 +1095,12 @@ async function markAttendance(id, event) {
     errors: []
   };
 
-  // Track attendance and participation as sets so we can persist once at the end
-  const attendedUsers = new Set(meetup.attendedUsers || []);
-  const registeredUsers = new Set(meetup.registeredUsers || []);
+  // They are in the attendees CSV, so record attendance and register them as
+  // participants, whether or not they are verified and earn points.
+  await register(docClient, {
+    kind: 'meetup', id, attended: true, source: 'attendance',
+    userIds: memberIds.map(m => memberIdToUser.get(m)?.userId),
+  });
 
   // Collect users who were freshly awarded so we can email them after persisting.
   const emailQueue = [];
@@ -1539,11 +1117,6 @@ async function markAttendance(id, event) {
 
       const userId = user.userId;
 
-      // They appear in the attendees CSV, so record attendance and register
-      // them as a participant regardless of verification status.
-      attendedUsers.add(userId);
-      registeredUsers.add(userId);
-
       // Enforce Meetup verification: only verified members earn points.
       // Unverified members are still recorded as attended/participants above.
       if (!isMeetupVerified(user)) {
@@ -1554,16 +1127,14 @@ async function markAttendance(id, event) {
       // Award points atomically (idempotent per meetup, race-safe across the
       // CSV import and feedback flows). A re-run also awards points to someone
       // who attended while unverified and has since verified.
-      const award = await awardAttendancePointsAtomic(user, meetup, id, pointsPerAttendee, {
-        awardedBy: event.userContext?.userId || 'system'
-      });
+      const award = await awardAttendancePoints(user, meetup, pointsPerAttendee, { awardedBy: callerId(event) });
 
       if (award.status === 'already') {
         results.alreadyMarked.push({ memberId, userId, name: user.name });
         continue;
       }
 
-      // Freshly awarded -> queue a thank-you email (sent after persistence).
+      // Freshly awarded -> queue a thank-you email (sent at the end).
       emailQueue.push({ user, points: pointsPerAttendee, redeemable: award.newRedeemable });
 
       results.success.push({
@@ -1578,20 +1149,6 @@ async function markAttendance(id, event) {
       results.errors.push({ memberId, error: error.message });
     }
   }
-
-  // Persist attendance + participation on the meetup
-  const registeredArray = [...registeredUsers];
-  await docClient.send(new UpdateCommand({
-    TableName: MEETUPS_TABLE,
-    Key: { id },
-    UpdateExpression: 'SET attendedUsers = :attendedUsers, registeredUsers = :registeredUsers, attendees = :attendees, updatedAt = :updatedAt',
-    ExpressionAttributeValues: {
-      ':attendedUsers': [...attendedUsers],
-      ':registeredUsers': registeredArray,
-      ':attendees': registeredArray.length,
-      ':updatedAt': new Date().toISOString()
-    }
-  }));
 
   // Send thank-you emails to freshly-awarded attendees. Throttled to stay well
   // under the SES send rate, and best-effort (failures are logged, not fatal).
@@ -1623,9 +1180,8 @@ function meetupHasEnded(meetup, now = new Date()) {
 }
 
 /**
- * Award one team member for one role at a meetup, once. The award is recorded
- * on the member in the same write as the points, so retries and simultaneous
- * requests cannot award it again.
+ * Award one team member for one role at a meetup, once, however often it is
+ * retried or requested at the same moment.
  */
 async function awardTeamMember(userId, meetup, { roleName, points, awardedBy }) {
   const { Item: user } = await docClient.send(new GetCommand({
@@ -1639,50 +1195,17 @@ async function awardTeamMember(userId, meetup, { roleName, points, awardedBy }) 
   if (activities.some(a => a.type === 'meetup_organized' && a.meetupId === meetup.id && a.role === roleName)) return;
 
   const now = new Date().toISOString();
-  const awardId = `${meetup.id}#${roleName}`;
-  try {
-    await docClient.send(new UpdateCommand({
-      TableName: USERS_TABLE,
-      Key: { userId },
-      UpdateExpression:
-        'SET points = if_not_exists(points, :zero) + :p, ' +
-        'redeemablePoints = if_not_exists(redeemablePoints, :rb) + :p, ' +
-        'activities = list_append(if_not_exists(activities, :empty), :actList), ' +
-        'pointActivities = list_append(if_not_exists(pointActivities, :empty), :paList), ' +
-        'updatedAt = :now ' +
-        'ADD teamAwardIds :awardSet',
-      ConditionExpression:
-        'attribute_exists(userId) AND (attribute_not_exists(teamAwardIds) OR NOT contains(teamAwardIds, :award))',
-      ExpressionAttributeValues: {
-        ':p': points,
-        ':zero': 0,
-        ':rb': user.redeemablePoints ?? user.points ?? 0,
-        ':empty': [],
-        ':actList': [{
-          type: 'meetup_organized',
-          meetupId: meetup.id,
-          meetupTitle: meetup.title,
-          points,
-          role: roleName,
-          timestamp: now
-        }],
-        ':paList': [{
-          id: `pa-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`,
-          userId,
-          points,
-          reason: `Hosted/Spoke/Volunteered at ${meetup.title} as ${roleName}`,
-          type: 'event',
-          awardedBy,
-          awardedAt: now
-        }],
-        ':now': now,
-        ':awardSet': new Set([awardId]),
-        ':award': awardId
-      }
-    }));
-  } catch (error) {
-    if (error.name !== 'ConditionalCheckFailedException') throw error;
-  }
+  await changePoints(docClient, {
+    userId,
+    points,
+    reason: `Hosted/Spoke/Volunteered at ${meetup.title} as ${roleName}`,
+    type: 'event',
+    awardedBy,
+    now,
+    entryKey: `meetup#${meetup.id}#${roleName}`,
+    onceIn: { set: 'teamAwardIds', value: `${meetup.id}#${roleName}` },
+    activity: { type: 'meetup_organized', meetupId: meetup.id, meetupTitle: meetup.title, points, role: roleName, timestamp: now }
+  });
 }
 
 /**
@@ -1692,11 +1215,7 @@ async function awardTeamMember(userId, meetup, { roleName, points, awardedBy }) 
  */
 async function completeMeetup(id, { onlyFrom, endDate, awardedBy = 'system' } = {}) {
   // Read again: the caller's copy may come from an index that lags behind.
-  const { Item: meetup } = await docClient.send(new GetCommand({
-    TableName: MEETUPS_TABLE,
-    Key: { id },
-    ConsistentRead: true
-  }));
+  const meetup = await withPeople(docClient, 'meetup', await readMeetup(id));
   if (!meetup || meetup.status === 'completed') return;
   if (onlyFrom && meetup.status !== onlyFrom) return;
 
@@ -1740,48 +1259,31 @@ async function completeMeetup(id, { onlyFrom, endDate, awardedBy = 'system' } = 
 
 /** Update the college's hosted event and points when its meetup completes. */
 async function recordCollegeEvent(meetup) {
+  const points = Number(meetup.sessionPoints) || 0;
   try {
-    const COLLEGES_TABLE = process.env.COLLEGES_TABLE_NAME || 'awsug-colleges';
-
-    const college = await docClient.send(new GetCommand({
-      TableName: COLLEGES_TABLE,
-      Key: { id: meetup.collegeId }
-    }));
-
-    if (college.Item) {
-      let updateExpression = 'SET hostedEvents = :events, updatedAt = :updatedAt';
-      const expressionAttributeValues = {
-        ':updatedAt': new Date().toISOString()
-      };
-
-      const hostedEvents = college.Item.hostedEvents || [];
-      expressionAttributeValues[':events'] = hostedEvents;
-      const eventIndex = hostedEvents.findIndex(e => e.id === meetup.id);
-
-      // Award points if configured
-      const pointsToAward = meetup.sessionPoints || 0;
-
-      if (eventIndex !== -1) {
-        // Update the existing event's status, attendees, and points awarded
-        hostedEvents[eventIndex].status = 'completed';
-        hostedEvents[eventIndex].attendees = (meetup.attendedUsers || []).length;
-        hostedEvents[eventIndex].pointsAwarded = pointsToAward;
-      }
-
-      // Add to totalPoints if there are points to award
-      if (pointsToAward > 0) {
-        const currentTotal = college.Item.totalPoints || 0;
-        updateExpression += ', totalPoints = :totalPoints';
-        expressionAttributeValues[':totalPoints'] = currentTotal + pointsToAward;
-      }
-
-      if (eventIndex !== -1 || pointsToAward > 0) {
+    for (let attempt = 1; ; attempt += 1) {
+      const { Item: college } = await docClient.send(new GetCommand({
+        TableName: COLLEGES_TABLE, Key: { id: meetup.collegeId }, ConsistentRead: true
+      }));
+      if (!college) return;
+      const index = (college.hostedEvents || []).findIndex(e => e.id === meetup.id);
+      if (index === -1 && points === 0) return;
+      const at = `hostedEvents[${index}]`;
+      try {
         await docClient.send(new UpdateCommand({
           TableName: COLLEGES_TABLE,
           Key: { id: meetup.collegeId },
-          UpdateExpression: updateExpression,
-          ExpressionAttributeValues: expressionAttributeValues
+          UpdateExpression: `SET updatedAt = :now, totalPoints = if_not_exists(totalPoints, :zero) + :points${index === -1 ? '' : `, ${at}.#status = :done, ${at}.attendees = :attendees, ${at}.pointsAwarded = :points`}`,
+          ConditionExpression: index === -1 ? 'attribute_exists(id)' : `${at}.id = :id`,
+          ...(index === -1 ? {} : { ExpressionAttributeNames: { '#status': 'status' } }),
+          ExpressionAttributeValues: {
+            ':now': new Date().toISOString(), ':zero': 0, ':points': points,
+            ...(index === -1 ? {} : { ':done': 'completed', ':attendees': (meetup.attendedUsers || []).length, ':id': meetup.id })
+          }
         }));
+        return;
+      } catch (error) {
+        if (error.name !== 'ConditionalCheckFailedException' || attempt >= 5) throw error;
       }
     }
   } catch (error) {
@@ -1815,7 +1317,7 @@ async function endMeetup(id, event) {
   if (shouldCompleteNow && meetup.status !== 'completed') {
     await completeMeetup(id, {
       endDate: endDate || now.toISOString().split('T')[0],
-      awardedBy: event.userContext?.userId || 'system'
+      awardedBy: callerId(event)
     });
   } else {
     await docClient.send(new UpdateCommand({
@@ -1829,14 +1331,8 @@ async function endMeetup(id, event) {
     }));
   }
 
-  // Fetch updated meetup
-  const updated = await docClient.send(new GetCommand({
-    TableName: MEETUPS_TABLE,
-    Key: { id }
-  }));
-
   return createResponse(200, {
-    meetup: updated.Item,
+    meetup: await meetupFor(event, id),
     message: shouldCompleteNow
       ? 'Meetup ended successfully'
       : `Meetup scheduled to end on ${endDate}`
@@ -1862,26 +1358,19 @@ async function addEventPhotos(id, event) {
     return createResponse(404, { error: 'Meetup not found' });
   }
 
-  // Append new photos to existing ones
-  const existingPhotos = existing.Item.eventPhotos || [];
-  const updatedPhotos = [...existingPhotos, ...photoUrls];
 
   await docClient.send(new UpdateCommand({
     TableName: MEETUPS_TABLE,
     Key: { id },
-    UpdateExpression: 'SET eventPhotos = :photos, updatedAt = :updatedAt',
+    UpdateExpression: 'SET eventPhotos = list_append(if_not_exists(eventPhotos, :empty), :photos), updatedAt = :updatedAt',
     ExpressionAttributeValues: {
-      ':photos': updatedPhotos,
+      ':empty': [],
+      ':photos': photoUrls,
       ':updatedAt': new Date().toISOString()
     }
   }));
 
-  const updated = await docClient.send(new GetCommand({
-    TableName: MEETUPS_TABLE,
-    Key: { id }
-  }));
-
-  return createResponse(200, { meetup: updated.Item });
+  return createResponse(200, { meetup: await meetupFor(event, id) });
 }
 
 // Remove a photo from a meetup
@@ -1915,12 +1404,7 @@ async function removeEventPhoto(id, event) {
     }
   }));
 
-  const updated = await docClient.send(new GetCommand({
-    TableName: MEETUPS_TABLE,
-    Key: { id }
-  }));
-
-  return createResponse(200, { meetup: updated.Item });
+  return createResponse(200, { meetup: await meetupFor(event, id) });
 }
 
 // Add post-event report to a meetup (primarily for college-champ sessions)
@@ -1951,12 +1435,7 @@ async function addEventReport(id, event) {
     }
   }));
 
-  const updated = await docClient.send(new GetCommand({
-    TableName: MEETUPS_TABLE,
-    Key: { id }
-  }));
-
-  return createResponse(200, { meetup: updated.Item });
+  return createResponse(200, { meetup: await meetupFor(event, id) });
 }
 
 
@@ -1966,24 +1445,12 @@ async function addEventReport(id, event) {
 // FEEDBACK / SELF-SERVICE ATTENDANCE
 // =====================================================
 
-// Roles that can read all feedback / change feedback settings
-const ADMIN_ROLES = new Set(['admin', 'organiser', 'volunteer']);
-
-function isAdminUser(userContext) {
-  if (!userContext || !Array.isArray(userContext.roles)) return false;
-  return userContext.roles.some(r => ADMIN_ROLES.has(r));
-}
-
 // POST /meetups/{id}/feedback
 // Authenticated user submits feedback. If they are not already in attendedUsers
 // for this meetup, this submission also marks attendance and awards points
 // (using meetup.attendeePoints, falling back to 50 for backward compatibility).
 async function submitFeedback(meetupId, event) {
-  const userContext = event.userContext || {};
-  const userId = userContext.userId;
-  if (!userId) {
-    return createResponse(401, { error: 'Authentication required' });
-  }
+  const userId = callerId(event);
 
   let body = {};
   try {
@@ -1998,17 +1465,8 @@ async function submitFeedback(meetupId, event) {
     return createResponse(400, { error: 'rating must be a number between 1 and 5' });
   }
 
-  // Load meetup
-  const meetupResult = await docClient.send(new GetCommand({
-    TableName: MEETUPS_TABLE,
-    Key: { id: meetupId }
-  }));
-
-  if (!meetupResult.Item) {
-    return createResponse(404, { error: 'Meetup not found' });
-  }
-
-  const meetup = meetupResult.Item;
+  const meetup = await withPeople(docClient, 'meetup', await readMeetup(meetupId));
+  if (!meetup || meetup.status === 'draft') return createResponse(404, { error: 'Meetup not found' });
 
   if (meetup.feedbackEnabled !== true) {
     return createResponse(403, { error: 'Feedback is not enabled for this meetup' });
@@ -2055,8 +1513,7 @@ async function submitFeedback(meetupId, event) {
   }
 
   const now = new Date().toISOString();
-  const attendedUsers = Array.isArray(meetup.attendedUsers) ? [...meetup.attendedUsers] : [];
-  const wasAlreadyAttended = attendedUsers.includes(userId);
+  const wasAlreadyAttended = (meetup.attendedUsers || []).includes(userId);
 
   // Enforce Meetup verification: only verified members earn attendance points.
   // Unverified members still get their feedback saved and attendance recorded.
@@ -2072,7 +1529,7 @@ async function submitFeedback(meetupId, event) {
   let pointActivityId = null;
   if (verified && attendeePoints > 0) {
     try {
-      const award = await awardAttendancePointsAtomic(user, meetup, meetupId, attendeePoints, {
+      const award = await awardAttendancePoints(user, meetup, attendeePoints, {
         reason: `Submitted feedback for ${meetup.title}`,
         source: 'feedback'
       });
@@ -2091,32 +1548,16 @@ async function submitFeedback(meetupId, event) {
 
   // Record attendance and participation regardless of verification/points
   // (they did attend). Mirrors the CSV import which also registers participants.
-  if (!wasAlreadyAttended) {
-    attendedUsers.push(userId);
-    const registeredUsers = Array.isArray(meetup.registeredUsers) ? [...meetup.registeredUsers] : [];
-    if (!registeredUsers.includes(userId)) {
-      registeredUsers.push(userId);
-    }
-    try {
-      await docClient.send(new UpdateCommand({
-        TableName: MEETUPS_TABLE,
-        Key: { id: meetupId },
-        UpdateExpression: 'SET attendedUsers = :a, registeredUsers = :r, attendees = :n, updatedAt = :u',
-        ExpressionAttributeValues: {
-          ':a': attendedUsers,
-          ':r': registeredUsers,
-          ':n': registeredUsers.length,
-          ':u': now
-        }
-      }));
-    } catch (e) {
-      console.error('Error updating attendedUsers:', e);
-      // Continue - feedback is more important; points already awarded
-    }
+  try {
+    await register(docClient, { kind: 'meetup', id: meetupId, userIds: [userId], attended: true, source: 'feedback' });
+  } catch (e) {
+    console.error('Error recording attendance:', e);
+    // Continue - feedback is more important; points already awarded
   }
 
   // Save feedback record
-  const feedbackId = `fb-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
+  // One per member and meetup, even if the form is sent twice at once.
+  const feedbackId = `fb-${meetupId}-${userId}`;
   const feedback = {
     id: feedbackId,
     meetupId,
@@ -2137,9 +1578,13 @@ async function submitFeedback(meetupId, event) {
   try {
     await docClient.send(new PutCommand({
       TableName: FEEDBACK_TABLE,
-      Item: feedback
+      Item: feedback,
+      ConditionExpression: 'attribute_not_exists(id)'
     }));
   } catch (e) {
+    if (e.name === 'ConditionalCheckFailedException') {
+      return createResponse(409, { error: 'You have already submitted feedback for this meetup' });
+    }
     console.error('Error saving feedback:', e);
     return createResponse(500, { error: 'Failed to save feedback' });
   }
@@ -2159,10 +1604,7 @@ async function submitFeedback(meetupId, event) {
 
 // GET /meetups/{id}/feedback/me
 async function getMyFeedback(meetupId, event) {
-  const userId = event.userContext && event.userContext.userId;
-  if (!userId) {
-    return createResponse(401, { error: 'Authentication required' });
-  }
+  const userId = callerId(event);
 
   try {
     const result = await docClient.send(new QueryCommand({
@@ -2187,10 +1629,6 @@ async function getMyFeedback(meetupId, event) {
 
 // GET /meetups/{id}/feedback - admin only
 async function listFeedback(meetupId, event) {
-  if (!isAdminUser(event.userContext)) {
-    return createResponse(403, { error: 'Admin access required' });
-  }
-
   try {
     const result = await docClient.send(new QueryCommand({
       TableName: FEEDBACK_TABLE,
@@ -2216,10 +1654,6 @@ async function listFeedback(meetupId, event) {
 
 // PATCH /meetups/{id}/feedback-settings - admin only
 async function updateFeedbackSettings(meetupId, event) {
-  if (!isAdminUser(event.userContext)) {
-    return createResponse(403, { error: 'Admin access required' });
-  }
-
   let body = {};
   try {
     body = typeof event.body === 'string' ? JSON.parse(event.body) : (event.body || {});
@@ -2236,6 +1670,8 @@ async function updateFeedbackSettings(meetupId, event) {
   if (!existing.Item) {
     return createResponse(404, { error: 'Meetup not found' });
   }
+
+  if (await changesPoints(event, { attendeePoints: body.attendeePoints }, existing.Item)) return createResponse(403, POINTS_REFUSED);
 
   const updateExpressions = [];
   const expressionAttributeValues = {};
@@ -2268,25 +1704,10 @@ async function updateFeedbackSettings(meetupId, event) {
     ExpressionAttributeValues: expressionAttributeValues
   }));
 
-  const updated = await docClient.send(new GetCommand({
-    TableName: MEETUPS_TABLE,
-    Key: { id: meetupId }
-  }));
-
-  return createResponse(200, { meetup: updated.Item });
+  return createResponse(200, { meetup: await meetupFor(event, meetupId) });
 }
 
-// Test-only hooks. Not used in production; allows unit tests to inject a fake
-// DynamoDB document client and exercise the pure award/verification helpers.
-exports.__test__ = {
-  extractMeetupMemberId,
-  isMeetupVerified,
-  awardAttendancePointsAtomic,
-  __setDocClient: (fake) => { docClient = fake; },
-  __getCommands: () => ({ UpdateCommand, GetCommand, ScanCommand }),
-};
-
-const apiHandler = withVerifiedAuth(handleRequest);
+const apiHandler = withAccess('meetups', handleRequest);
 
 // The daily EventBridge rule (meetup-sync.tf) invokes this function directly
 // with { task: "meetup-sync" }. Requests through API Gateway always carry

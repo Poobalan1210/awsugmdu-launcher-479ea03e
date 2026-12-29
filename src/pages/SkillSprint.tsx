@@ -16,7 +16,7 @@ import { Rocket, Calendar, Users, Github, MessageSquare, Video, Send, Clock, Ext
 import { toast } from 'sonner';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Sprint, Meetup, Hackathon } from '@/data/mockData';
+import { Sprint, Meetup, Hackathon } from '@/lib/types';
 import { getHackathonsBySprint } from '@/lib/hackathons';
 import { getSprintSummaries, getSprint, registerForSprint, submitWork, type SprintSummary } from '@/lib/sprints';
 import { getMeetups, getMeetupsBySprint } from '@/lib/meetups';
@@ -180,7 +180,7 @@ function SubmitWorkForm({ sprint, onSuccess }: { sprint: Sprint; onSuccess?: () 
         setUploadingFiles(true);
         try {
           uploadedDocUrls = await Promise.all(
-            supportingFiles.map(file => uploadFileToS3(file, 'meetup-posters'))
+            supportingFiles.map(file => uploadFileToS3(file, 'submission-files'))
           );
           toast.success(`Uploaded ${supportingFiles.length} supporting document(s)`);
         } catch (error) {
@@ -864,7 +864,7 @@ function SprintDetail({ sprint: initialSprint, onBack, defaultTab = 'sessions' }
                           </div>
                           {meetup.image && (
                             <div className="w-32 h-32 rounded-lg overflow-hidden flex-shrink-0">
-                              <img 
+                              <img loading="lazy" 
                                 src={meetup.image} 
                                 alt={meetup.title}
                                 className="w-full h-full object-cover"

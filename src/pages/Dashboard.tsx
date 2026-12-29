@@ -16,7 +16,7 @@ import { format, parseISO, endOfWeek, endOfMonth, startOfYear, endOfYear, eachWe
 import { getAllColleges, getAllCollegeTasks, College, CollegeTask } from '@/lib/colleges';
 import { getMeetups } from '@/lib/meetups';
 import { getSprints } from '@/lib/sprints';
-import { Meetup, Sprint } from '@/data/mockData';
+import { Meetup, Sprint } from '@/lib/types';
 import { useAuth } from '@/contexts/AuthContext';
 import { AccessDenied } from '@/components/common/AccessDenied';
 

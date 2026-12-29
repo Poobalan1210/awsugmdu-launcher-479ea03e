@@ -12,22 +12,10 @@ terraform {
     }
   }
 
-  # Remote state management with S3 + DynamoDB locking
-  # Uncomment after creating the state bucket and lock table:
-  #   aws s3api create-bucket --bucket awsug-terraform-state --region us-east-1
-  #   aws s3api put-bucket-versioning --bucket awsug-terraform-state --versioning-configuration Status=Enabled
-  #   aws dynamodb create-table --table-name awsug-terraform-lock \
-  #     --attribute-definitions AttributeName=LockID,AttributeType=S \
-  #     --key-schema AttributeName=LockID,KeyType=HASH \
-  #     --billing-mode PAY_PER_REQUEST --region us-east-1
-  #
-  # backend "s3" {
-  #   bucket         = "awsug-terraform-state"
-  #   key            = "awsug-infrastructure/terraform.tfstate"
-  #   region         = "us-east-1"
-  #   dynamodb_table = "awsug-terraform-lock"
-  #   encrypt        = true
-  # }
+  # State lives in S3: versioned, encrypted and locked, one bucket per account.
+  # The bucket's name comes from backend/<environment>.hcl. To move the state
+  # that used to sit in this folder, run scripts/bootstrap-state.sh once.
+  backend "s3" {}
 }
 
 provider "aws" {
@@ -59,6 +47,24 @@ variable "project_name" {
   description = "Project name prefix"
   type        = string
   default     = "awsug"
+}
+
+variable "app_url" {
+  description = "Address of the site, used in emails and links"
+  type        = string
+  default     = "https://www.awsugmdu.in"
+}
+
+variable "email_from" {
+  description = "Verified SES address that emails are sent from"
+  type        = string
+  default     = "info@awsugmdu.in"
+}
+
+variable "sign_up_email_from_ses" {
+  description = "Send sign-up codes from email_from, whose domain must be verified in SES. False uses Cognito's own sender (50 a day), enough for staging."
+  type        = bool
+  default     = true
 }
 
 variable "allowed_cors_origins" {
@@ -102,9 +108,39 @@ resource "aws_dynamodb_table" "users" {
     type = "S"
   }
 
+  attribute {
+    name = "leaderboard"
+    type = "S"
+  }
+
+  attribute {
+    name = "points"
+    type = "N"
+  }
+
+  attribute {
+    name = "profileSlug"
+    type = "S"
+  }
+
   global_secondary_index {
     name            = "email-index"
     hash_key        = "email"
+    projection_type = "ALL"
+  }
+
+  # Members in order of points, read a page at a time.
+  global_secondary_index {
+    name            = "leaderboard-index"
+    hash_key        = "leaderboard"
+    range_key       = "points"
+    projection_type = "ALL"
+  }
+
+  # Finds a public profile or badge page from its link.
+  global_secondary_index {
+    name            = "slug-index"
+    hash_key        = "profileSlug"
     projection_type = "ALL"
   }
 
@@ -333,135 +369,6 @@ resource "aws_s3_bucket_cors_configuration" "profile_photos" {
   }
 }
 
-# IAM Role for Lambda Functions
-resource "aws_iam_role" "lambda_execution" {
-  name = "${var.project_name}-lambda-execution-role"
-
-  assume_role_policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [
-      {
-        Action = "sts:AssumeRole"
-        Effect = "Allow"
-        Principal = {
-          Service = "lambda.amazonaws.com"
-        }
-      }
-    ]
-  })
-}
-
-# IAM Policy for Lambda to access DynamoDB
-resource "aws_iam_role_policy" "lambda_dynamodb" {
-  name = "${var.project_name}-lambda-dynamodb-policy"
-  role = aws_iam_role.lambda_execution.id
-
-  policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [
-      {
-        Effect = "Allow"
-        Action = [
-          "dynamodb:PutItem",
-          "dynamodb:GetItem",
-          "dynamodb:BatchGetItem",
-          "dynamodb:UpdateItem",
-          "dynamodb:DeleteItem",
-          "dynamodb:Query",
-          "dynamodb:Scan"
-        ]
-        Resource = [
-          aws_dynamodb_table.users.arn,
-          "${aws_dynamodb_table.users.arn}/index/*",
-          aws_dynamodb_table.meetups.arn,
-          "${aws_dynamodb_table.meetups.arn}/index/*",
-          aws_dynamodb_table.sprints.arn,
-          "${aws_dynamodb_table.sprints.arn}/index/*",
-          aws_dynamodb_table.colleges.arn,
-          "${aws_dynamodb_table.colleges.arn}/index/*",
-          aws_dynamodb_table.cloud_clubs.arn,
-          "${aws_dynamodb_table.cloud_clubs.arn}/index/*",
-          aws_dynamodb_table.discussions.arn,
-          "${aws_dynamodb_table.discussions.arn}/index/*",
-          aws_dynamodb_table.orders.arn,
-          "${aws_dynamodb_table.orders.arn}/index/*",
-          aws_dynamodb_table.spotlight.arn,
-          "${aws_dynamodb_table.spotlight.arn}/index/*"
-        ]
-      }
-    ]
-  })
-}
-
-# IAM Policy for Lambda to access S3
-resource "aws_iam_role_policy" "lambda_s3" {
-  name = "${var.project_name}-lambda-s3-policy"
-  role = aws_iam_role.lambda_execution.id
-
-  policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [
-      {
-        Effect = "Allow"
-        Action = [
-          "s3:PutObject",
-          "s3:GetObject",
-          "s3:DeleteObject"
-        ]
-        Resource = [
-          "${aws_s3_bucket.profile_photos.arn}/*",
-          "${aws_s3_bucket.meetup_posters.arn}/*"
-        ]
-      },
-      {
-        Effect = "Allow"
-        Action = [
-          "s3:ListBucket"
-        ]
-        Resource = [
-          aws_s3_bucket.profile_photos.arn,
-          aws_s3_bucket.meetup_posters.arn
-        ]
-      }
-    ]
-  })
-}
-
-# IAM Policy for Lambda to delete Cognito user
-resource "aws_iam_role_policy" "lambda_cognito" {
-  name = "${var.project_name}-lambda-cognito-policy"
-  role = aws_iam_role.lambda_execution.id
-
-  policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [
-      {
-        Effect = "Allow"
-        Action = [
-          "cognito-idp:AdminDeleteUser"
-        ]
-        Resource = [
-          aws_cognito_user_pool.user_pool.arn
-        ]
-      }
-    ]
-  })
-}
-
-# IAM Policy for Lambda basic execution
-resource "aws_iam_role_policy_attachment" "lambda_basic" {
-  role       = aws_iam_role.lambda_execution.name
-  policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
-}
-
-# Archive Lambda functions
-data "archive_file" "user_profile_creation" {
-  type        = "zip"
-  source_dir  = "${path.module}/lambda/user-profile-creation"
-  output_path = "${path.module}/lambda/user-profile-creation.zip"
-  excludes    = ["node_modules", "*.zip"]
-}
-
 data "archive_file" "meetup_verification" {
   type        = "zip"
   source_dir  = "${path.module}/lambda/meetup-verification"
@@ -497,169 +404,139 @@ data "archive_file" "users_crud" {
   excludes    = ["node_modules", "*.zip"]
 }
 
-# Lambda: User Profile Creation
-resource "aws_lambda_function" "user_profile_creation" {
-  filename         = data.archive_file.user_profile_creation.output_path
-  function_name    = "${var.project_name}-user-profile-creation"
-  role             = aws_iam_role.lambda_execution.arn
-  handler          = "index.handler"
-  source_code_hash = data.archive_file.user_profile_creation.output_base64sha256
-  runtime          = "nodejs20.x"
-  timeout          = 30
-
-  environment {
-    variables = {
-      USERS_TABLE_NAME = aws_dynamodb_table.users.name
-      # AWS_REGION is automatically provided by Lambda runtime
-    }
-  }
-
-  tags = {
-    Name = "${var.project_name}-user-profile-creation"
-  }
-}
-
 # Lambda: Meetup Verification
 resource "aws_lambda_function" "meetup_verification" {
   filename         = data.archive_file.meetup_verification.output_path
   function_name    = "${var.project_name}-meetup-verification"
-  role             = aws_iam_role.lambda_execution.arn
+  role             = aws_iam_role.lambda["meetup-verification"].arn
   handler          = "index.handler"
   source_code_hash = data.archive_file.meetup_verification.output_base64sha256
-  runtime          = "nodejs20.x"
+  runtime          = local.node_runtime
+  memory_size      = local.api_memory
+  publish          = true
   timeout          = 30
+
+  environment {
+    variables = local.lambda_env["meetup-verification"]
+  }
 
   tags = {
     Name = "${var.project_name}-meetup-verification"
   }
+
+  depends_on = [aws_iam_role_policy.lambda]
 }
 
 # Lambda: Meetups CRUD
 resource "aws_lambda_function" "meetups_crud" {
   filename         = data.archive_file.meetups_crud.output_path
   function_name    = "${var.project_name}-meetups-crud"
-  role             = aws_iam_role.lambda_execution.arn
+  role             = aws_iam_role.lambda["meetups-crud"].arn
   handler          = "index.handler"
   source_code_hash = data.archive_file.meetups_crud.output_base64sha256
-  runtime          = "nodejs20.x"
+  runtime          = local.node_runtime
+  memory_size      = local.api_memory
+  publish          = true
   timeout          = 30
 
   environment {
-    variables = {
-      # Read by verify-auth.js to check sign-in tokens and organiser access.
-      COGNITO_USER_POOL_ID       = aws_cognito_user_pool.user_pool.id
-      COGNITO_CLIENT_ID          = aws_cognito_user_pool_client.web_client.id
-      ADMIN_EMAILS               = var.admin_emails
-      MEETUPS_TABLE_NAME         = aws_dynamodb_table.meetups.name
-      USERS_TABLE_NAME           = aws_dynamodb_table.users.name
-      COLLEGES_TABLE_NAME        = aws_dynamodb_table.colleges.name
-      MEETUP_FEEDBACK_TABLE_NAME = aws_dynamodb_table.meetup_feedback.name
+    variables = merge(local.lambda_env["meetups-crud"], {
       # Posters copied from Meetup by "Sync from Meetup" (meetup-sync.js)
       MEETUP_POSTERS_BUCKET            = aws_s3_bucket.meetup_posters.id
       CLOUDFRONT_MEETUP_POSTERS_DOMAIN = aws_cloudfront_distribution.meetup_posters.domain_name
-      SES_FROM_EMAIL                   = "info@awsugmdu.in"
-      APP_URL                          = "https://www.awsugmdu.in"
-    }
+      SES_FROM_EMAIL                   = var.email_from
+      APP_URL                          = var.app_url
+    })
   }
 
   tags = {
     Name = "${var.project_name}-meetups-crud"
   }
+
+  depends_on = [aws_iam_role_policy.lambda]
 }
 
 # Lambda: S3 Upload (Presigned URL Generator)
 resource "aws_lambda_function" "s3_upload" {
   filename         = data.archive_file.s3_upload.output_path
   function_name    = "${var.project_name}-s3-upload"
-  role             = aws_iam_role.lambda_execution.arn
+  role             = aws_iam_role.lambda["s3-upload"].arn
   handler          = "index.handler"
   source_code_hash = data.archive_file.s3_upload.output_base64sha256
-  runtime          = "nodejs20.x"
+  runtime          = local.node_runtime
+  memory_size      = local.api_memory
+  publish          = true
   timeout          = 30
 
   environment {
-    variables = {
-      # Read by verify-auth.js to check sign-in tokens and organiser access.
-      COGNITO_USER_POOL_ID             = aws_cognito_user_pool.user_pool.id
-      COGNITO_CLIENT_ID                = aws_cognito_user_pool_client.web_client.id
-      USERS_TABLE_NAME                 = aws_dynamodb_table.users.name
-      ADMIN_EMAILS                     = var.admin_emails
+    variables = merge(local.lambda_env["s3-upload"], {
       MEETUP_POSTERS_BUCKET            = aws_s3_bucket.meetup_posters.id
       PROFILE_PHOTOS_BUCKET            = aws_s3_bucket.profile_photos.id
       CLOUDFRONT_PROFILE_PHOTOS_DOMAIN = aws_cloudfront_distribution.profile_photos.domain_name
       CLOUDFRONT_MEETUP_POSTERS_DOMAIN = aws_cloudfront_distribution.meetup_posters.domain_name
       BADGE_IMAGES_BUCKET              = aws_s3_bucket.badge_images.id
-    }
+    })
   }
 
   tags = {
     Name = "${var.project_name}-s3-upload"
   }
+
+  depends_on = [aws_iam_role_policy.lambda]
 }
 
 # Lambda: Sprints CRUD
 resource "aws_lambda_function" "sprints_crud" {
   filename         = data.archive_file.sprints_crud.output_path
   function_name    = "${var.project_name}-sprints-crud"
-  role             = aws_iam_role.lambda_execution.arn
+  role             = aws_iam_role.lambda["sprints-crud"].arn
   handler          = "index.handler"
   source_code_hash = data.archive_file.sprints_crud.output_base64sha256
-  runtime          = "nodejs20.x"
+  runtime          = local.node_runtime
+  memory_size      = local.api_memory
+  publish          = true
   timeout          = 30
 
   environment {
-    variables = {
-      # Read by verify-auth.js to check sign-in tokens and organiser access.
-      COGNITO_USER_POOL_ID = aws_cognito_user_pool.user_pool.id
-      COGNITO_CLIENT_ID    = aws_cognito_user_pool_client.web_client.id
-      ADMIN_EMAILS         = var.admin_emails
-      SPRINTS_TABLE_NAME   = aws_dynamodb_table.sprints.name
-      USERS_TABLE_NAME     = aws_dynamodb_table.users.name
-    }
+    variables = local.lambda_env["sprints-crud"]
   }
 
   tags = {
     Name = "${var.project_name}-sprints-crud"
   }
+
+  depends_on = [aws_iam_role_policy.lambda]
 }
 
 # Lambda: Users CRUD
 resource "aws_lambda_function" "users_crud" {
   filename         = data.archive_file.users_crud.output_path
   function_name    = "${var.project_name}-users-crud"
-  role             = aws_iam_role.lambda_execution.arn
+  role             = aws_iam_role.lambda["users-crud"].arn
   handler          = "index.handler"
   source_code_hash = data.archive_file.users_crud.output_base64sha256
-  runtime          = "nodejs20.x"
-  timeout          = 30
-  # GET /users reads and serialises the whole users table. At the default
-  # 128 MB it already peaked at 116 MB while reading only the first 1 MB page.
-  # Lambda's CPU share grows with memory, and unpacking the table needs it.
-  memory_size = 512
+  runtime          = local.node_runtime
+  publish          = true
+  # Deleting an account visits every table, and carries on after the API stops
+  # waiting at 29 seconds.
+  timeout = 120
+  # Some reads unpack the whole users table, and CPU share grows with memory.
+  memory_size = local.api_memory
 
   environment {
-    variables = {
-      # Read by verify-auth.js to check sign-in tokens and organiser access.
-      COGNITO_CLIENT_ID      = aws_cognito_user_pool_client.web_client.id
-      USERS_TABLE_NAME       = aws_dynamodb_table.users.name
-      COLLEGES_TABLE_NAME    = aws_dynamodb_table.colleges.name
-      CLOUD_CLUBS_TABLE_NAME = aws_dynamodb_table.cloud_clubs.name
-      MEETUPS_TABLE_NAME     = aws_dynamodb_table.meetups.name
-      SPRINTS_TABLE_NAME     = aws_dynamodb_table.sprints.name
-      DISCUSSIONS_TABLE_NAME = aws_dynamodb_table.discussions.name
-      ORDERS_TABLE_NAME      = aws_dynamodb_table.orders.name
-      # Account deletion removes the member's Builder Center items and claim locks.
-      BUILDER_CONTENT_TABLE_NAME = aws_dynamodb_table.builder_content.name
-      COGNITO_USER_POOL_ID       = aws_cognito_user_pool.user_pool.id
-      PROFILE_PHOTOS_BUCKET      = aws_s3_bucket.profile_photos.id
-      MEETUP_POSTERS_BUCKET      = aws_s3_bucket.meetup_posters.id
-      ADMIN_EMAILS               = var.admin_emails
-    }
+    variables = merge(local.lambda_env["users-crud"], {
+      PROFILE_PHOTOS_BUCKET            = aws_s3_bucket.profile_photos.id
+      CLOUDFRONT_PROFILE_PHOTOS_DOMAIN = aws_cloudfront_distribution.profile_photos.domain_name
+      CLOUDFRONT_MEETUP_POSTERS_DOMAIN = aws_cloudfront_distribution.meetup_posters.domain_name
+      MEETUP_POSTERS_BUCKET            = aws_s3_bucket.meetup_posters.id
+    })
   }
 
   tags = {
     Name = "${var.project_name}-users-crud"
   }
+
+  depends_on = [aws_iam_role_policy.lambda]
 }
 
 
@@ -1244,7 +1121,7 @@ resource "aws_api_gateway_integration" "users_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.users_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["users-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "users_get_lambda" {
@@ -1254,7 +1131,7 @@ resource "aws_api_gateway_integration" "users_get_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.users_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["users-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "users_options_lambda" {
@@ -1279,6 +1156,7 @@ resource "aws_api_gateway_method_response" "users_options_200" {
     "method.response.header.Access-Control-Allow-Headers" = true
     "method.response.header.Access-Control-Allow-Methods" = true
     "method.response.header.Access-Control-Allow-Origin"  = true
+    "method.response.header.Access-Control-Max-Age"       = true
   }
 }
 
@@ -1292,6 +1170,7 @@ resource "aws_api_gateway_integration_response" "users_options" {
     "method.response.header.Access-Control-Allow-Headers" = "'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token'"
     "method.response.header.Access-Control-Allow-Methods" = "'GET,POST,PUT,DELETE,OPTIONS'"
     "method.response.header.Access-Control-Allow-Origin"  = "'*'"
+    "method.response.header.Access-Control-Max-Age"       = "'7200'"
   }
 }
 
@@ -1302,7 +1181,7 @@ resource "aws_api_gateway_integration" "users_id_get_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.users_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["users-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "users_id_put_lambda" {
@@ -1312,7 +1191,7 @@ resource "aws_api_gateway_integration" "users_id_put_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.users_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["users-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "users_id_options_lambda" {
@@ -1337,6 +1216,7 @@ resource "aws_api_gateway_method_response" "users_id_options_200" {
     "method.response.header.Access-Control-Allow-Headers" = true
     "method.response.header.Access-Control-Allow-Methods" = true
     "method.response.header.Access-Control-Allow-Origin"  = true
+    "method.response.header.Access-Control-Max-Age"       = true
   }
 }
 
@@ -1350,6 +1230,7 @@ resource "aws_api_gateway_integration_response" "users_id_options" {
     "method.response.header.Access-Control-Allow-Headers" = "'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token'"
     "method.response.header.Access-Control-Allow-Methods" = "'GET,POST,PUT,DELETE,OPTIONS'"
     "method.response.header.Access-Control-Allow-Origin"  = "'*'"
+    "method.response.header.Access-Control-Max-Age"       = "'7200'"
   }
 }
 
@@ -1360,7 +1241,7 @@ resource "aws_api_gateway_integration" "users_id_delete_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.users_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["users-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "meetup_verify_lambda" {
@@ -1370,7 +1251,7 @@ resource "aws_api_gateway_integration" "meetup_verify_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.meetup_verification.invoke_arn
+  uri                     = aws_lambda_alias.live["meetup-verification"].invoke_arn
 }
 
 # Meetups CRUD Integrations
@@ -1381,7 +1262,7 @@ resource "aws_api_gateway_integration" "meetups_get_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.meetups_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["meetups-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "meetups_post_lambda" {
@@ -1391,7 +1272,7 @@ resource "aws_api_gateway_integration" "meetups_post_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.meetups_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["meetups-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "meetups_options_lambda" {
@@ -1416,6 +1297,7 @@ resource "aws_api_gateway_method_response" "meetups_options_200" {
     "method.response.header.Access-Control-Allow-Headers" = true
     "method.response.header.Access-Control-Allow-Methods" = true
     "method.response.header.Access-Control-Allow-Origin"  = true
+    "method.response.header.Access-Control-Max-Age"       = true
   }
 }
 
@@ -1429,6 +1311,7 @@ resource "aws_api_gateway_integration_response" "meetups_options" {
     "method.response.header.Access-Control-Allow-Headers" = "'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token'"
     "method.response.header.Access-Control-Allow-Methods" = "'GET,POST,PUT,PATCH,DELETE,OPTIONS'"
     "method.response.header.Access-Control-Allow-Origin"  = "'*'"
+    "method.response.header.Access-Control-Max-Age"       = "'7200'"
   }
 }
 
@@ -1439,7 +1322,7 @@ resource "aws_api_gateway_integration" "meetups_id_get_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.meetups_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["meetups-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "meetups_id_put_lambda" {
@@ -1449,7 +1332,7 @@ resource "aws_api_gateway_integration" "meetups_id_put_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.meetups_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["meetups-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "meetups_id_delete_lambda" {
@@ -1459,7 +1342,7 @@ resource "aws_api_gateway_integration" "meetups_id_delete_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.meetups_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["meetups-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "meetups_id_options_lambda" {
@@ -1484,6 +1367,7 @@ resource "aws_api_gateway_method_response" "meetups_id_options_200" {
     "method.response.header.Access-Control-Allow-Headers" = true
     "method.response.header.Access-Control-Allow-Methods" = true
     "method.response.header.Access-Control-Allow-Origin"  = true
+    "method.response.header.Access-Control-Max-Age"       = true
   }
 }
 
@@ -1497,6 +1381,7 @@ resource "aws_api_gateway_integration_response" "meetups_id_options" {
     "method.response.header.Access-Control-Allow-Headers" = "'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token'"
     "method.response.header.Access-Control-Allow-Methods" = "'GET,POST,PUT,PATCH,DELETE,OPTIONS'"
     "method.response.header.Access-Control-Allow-Origin"  = "'*'"
+    "method.response.header.Access-Control-Max-Age"       = "'7200'"
   }
 }
 
@@ -1507,7 +1392,7 @@ resource "aws_api_gateway_integration" "meetups_id_publish_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.meetups_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["meetups-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "meetups_id_publish_options_lambda" {
@@ -1532,6 +1417,7 @@ resource "aws_api_gateway_method_response" "meetups_id_publish_options_200" {
     "method.response.header.Access-Control-Allow-Headers" = true
     "method.response.header.Access-Control-Allow-Methods" = true
     "method.response.header.Access-Control-Allow-Origin"  = true
+    "method.response.header.Access-Control-Max-Age"       = true
   }
 }
 
@@ -1545,6 +1431,7 @@ resource "aws_api_gateway_integration_response" "meetups_id_publish_options" {
     "method.response.header.Access-Control-Allow-Headers" = "'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token'"
     "method.response.header.Access-Control-Allow-Methods" = "'GET,POST,PUT,PATCH,DELETE,OPTIONS'"
     "method.response.header.Access-Control-Allow-Origin"  = "'*'"
+    "method.response.header.Access-Control-Max-Age"       = "'7200'"
   }
 }
 
@@ -1555,7 +1442,7 @@ resource "aws_api_gateway_integration" "meetups_id_end_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.meetups_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["meetups-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "meetups_id_end_options_lambda" {
@@ -1580,6 +1467,7 @@ resource "aws_api_gateway_method_response" "meetups_id_end_options_200" {
     "method.response.header.Access-Control-Allow-Headers" = true
     "method.response.header.Access-Control-Allow-Methods" = true
     "method.response.header.Access-Control-Allow-Origin"  = true
+    "method.response.header.Access-Control-Max-Age"       = true
   }
 }
 
@@ -1593,6 +1481,7 @@ resource "aws_api_gateway_integration_response" "meetups_id_end_options" {
     "method.response.header.Access-Control-Allow-Headers" = "'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token'"
     "method.response.header.Access-Control-Allow-Methods" = "'GET,POST,PUT,PATCH,DELETE,OPTIONS'"
     "method.response.header.Access-Control-Allow-Origin"  = "'*'"
+    "method.response.header.Access-Control-Max-Age"       = "'7200'"
   }
 }
 
@@ -1604,7 +1493,7 @@ resource "aws_api_gateway_integration" "meetups_id_photos_post_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.meetups_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["meetups-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "meetups_id_photos_delete_lambda" {
@@ -1614,7 +1503,7 @@ resource "aws_api_gateway_integration" "meetups_id_photos_delete_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.meetups_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["meetups-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "meetups_id_photos_options_lambda" {
@@ -1639,6 +1528,7 @@ resource "aws_api_gateway_method_response" "meetups_id_photos_options_200" {
     "method.response.header.Access-Control-Allow-Headers" = true
     "method.response.header.Access-Control-Allow-Methods" = true
     "method.response.header.Access-Control-Allow-Origin"  = true
+    "method.response.header.Access-Control-Max-Age"       = true
   }
 }
 
@@ -1654,6 +1544,7 @@ resource "aws_api_gateway_integration_response" "meetups_id_photos_options" {
     "method.response.header.Access-Control-Allow-Headers" = "'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token'"
     "method.response.header.Access-Control-Allow-Methods" = "'GET,POST,PUT,PATCH,DELETE,OPTIONS'"
     "method.response.header.Access-Control-Allow-Origin"  = "'*'"
+    "method.response.header.Access-Control-Max-Age"       = "'7200'"
   }
 }
 
@@ -1665,7 +1556,7 @@ resource "aws_api_gateway_integration" "meetups_id_report_post_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.meetups_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["meetups-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "meetups_id_report_options_lambda" {
@@ -1690,6 +1581,7 @@ resource "aws_api_gateway_method_response" "meetups_id_report_options_200" {
     "method.response.header.Access-Control-Allow-Headers" = true
     "method.response.header.Access-Control-Allow-Methods" = true
     "method.response.header.Access-Control-Allow-Origin"  = true
+    "method.response.header.Access-Control-Max-Age"       = true
   }
 }
 
@@ -1701,6 +1593,7 @@ resource "aws_api_gateway_method_response" "meetups_id_report_post_200" {
 
   response_parameters = {
     "method.response.header.Access-Control-Allow-Origin"  = true
+    "method.response.header.Access-Control-Max-Age"       = true
     "method.response.header.Access-Control-Allow-Headers" = true
     "method.response.header.Access-Control-Allow-Methods" = true
   }
@@ -1716,6 +1609,7 @@ resource "aws_api_gateway_integration_response" "meetups_id_report_post" {
 
   response_parameters = {
     "method.response.header.Access-Control-Allow-Origin"  = "'*'"
+    "method.response.header.Access-Control-Max-Age"       = "'7200'"
     "method.response.header.Access-Control-Allow-Headers" = "'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token'"
     "method.response.header.Access-Control-Allow-Methods" = "'GET,POST,PUT,PATCH,DELETE,OPTIONS'"
   }
@@ -1733,6 +1627,7 @@ resource "aws_api_gateway_integration_response" "meetups_id_report_options" {
     "method.response.header.Access-Control-Allow-Headers" = "'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token'"
     "method.response.header.Access-Control-Allow-Methods" = "'GET,POST,PUT,PATCH,DELETE,OPTIONS'"
     "method.response.header.Access-Control-Allow-Origin"  = "'*'"
+    "method.response.header.Access-Control-Max-Age"       = "'7200'"
   }
 }
 
@@ -1743,7 +1638,7 @@ resource "aws_api_gateway_integration" "meetups_id_register_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.meetups_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["meetups-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "meetups_id_register_options_lambda" {
@@ -1768,6 +1663,7 @@ resource "aws_api_gateway_method_response" "meetups_id_register_options_200" {
     "method.response.header.Access-Control-Allow-Headers" = true
     "method.response.header.Access-Control-Allow-Methods" = true
     "method.response.header.Access-Control-Allow-Origin"  = true
+    "method.response.header.Access-Control-Max-Age"       = true
   }
 }
 
@@ -1781,6 +1677,7 @@ resource "aws_api_gateway_integration_response" "meetups_id_register_options" {
     "method.response.header.Access-Control-Allow-Headers" = "'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token'"
     "method.response.header.Access-Control-Allow-Methods" = "'GET,POST,PUT,PATCH,DELETE,OPTIONS'"
     "method.response.header.Access-Control-Allow-Origin"  = "'*'"
+    "method.response.header.Access-Control-Max-Age"       = "'7200'"
   }
 }
 
@@ -1792,7 +1689,7 @@ resource "aws_api_gateway_integration" "meetups_id_participants_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.meetups_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["meetups-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "meetups_id_participants_options_lambda" {
@@ -1817,6 +1714,7 @@ resource "aws_api_gateway_method_response" "meetups_id_participants_options_200"
     "method.response.header.Access-Control-Allow-Headers" = true
     "method.response.header.Access-Control-Allow-Methods" = true
     "method.response.header.Access-Control-Allow-Origin"  = true
+    "method.response.header.Access-Control-Max-Age"       = true
   }
 }
 
@@ -1830,6 +1728,7 @@ resource "aws_api_gateway_integration_response" "meetups_id_participants_options
     "method.response.header.Access-Control-Allow-Headers" = "'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token'"
     "method.response.header.Access-Control-Allow-Methods" = "'GET,POST,PUT,PATCH,DELETE,OPTIONS'"
     "method.response.header.Access-Control-Allow-Origin"  = "'*'"
+    "method.response.header.Access-Control-Max-Age"       = "'7200'"
   }
 }
 
@@ -1841,7 +1740,7 @@ resource "aws_api_gateway_integration" "meetups_id_mark_attendance_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.meetups_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["meetups-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "meetups_id_mark_attendance_options_lambda" {
@@ -1866,6 +1765,7 @@ resource "aws_api_gateway_method_response" "meetups_id_mark_attendance_options_2
     "method.response.header.Access-Control-Allow-Headers" = true
     "method.response.header.Access-Control-Allow-Methods" = true
     "method.response.header.Access-Control-Allow-Origin"  = true
+    "method.response.header.Access-Control-Max-Age"       = true
   }
 }
 
@@ -1879,6 +1779,7 @@ resource "aws_api_gateway_integration_response" "meetups_id_mark_attendance_opti
     "method.response.header.Access-Control-Allow-Headers" = "'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token'"
     "method.response.header.Access-Control-Allow-Methods" = "'GET,POST,PUT,PATCH,DELETE,OPTIONS'"
     "method.response.header.Access-Control-Allow-Origin"  = "'*'"
+    "method.response.header.Access-Control-Max-Age"       = "'7200'"
   }
 }
 
@@ -1889,7 +1790,7 @@ resource "aws_api_gateway_integration" "upload_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.s3_upload.invoke_arn
+  uri                     = aws_lambda_alias.live["s3-upload"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "upload_options_lambda" {
@@ -1914,6 +1815,7 @@ resource "aws_api_gateway_method_response" "upload_options_200" {
     "method.response.header.Access-Control-Allow-Headers" = true
     "method.response.header.Access-Control-Allow-Methods" = true
     "method.response.header.Access-Control-Allow-Origin"  = true
+    "method.response.header.Access-Control-Max-Age"       = true
   }
 }
 
@@ -1927,6 +1829,7 @@ resource "aws_api_gateway_integration_response" "upload_options" {
     "method.response.header.Access-Control-Allow-Headers" = "'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token'"
     "method.response.header.Access-Control-Allow-Methods" = "'GET,POST,PUT,PATCH,DELETE,OPTIONS'"
     "method.response.header.Access-Control-Allow-Origin"  = "'*'"
+    "method.response.header.Access-Control-Max-Age"       = "'7200'"
   }
 }
 
@@ -1938,7 +1841,7 @@ resource "aws_api_gateway_integration" "sprints_get_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.sprints_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["sprints-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "sprints_post_lambda" {
@@ -1948,7 +1851,7 @@ resource "aws_api_gateway_integration" "sprints_post_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.sprints_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["sprints-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "sprints_options_lambda" {
@@ -1958,7 +1861,7 @@ resource "aws_api_gateway_integration" "sprints_options_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.sprints_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["sprints-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "sprints_id_get_lambda" {
@@ -1968,7 +1871,7 @@ resource "aws_api_gateway_integration" "sprints_id_get_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.sprints_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["sprints-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "sprints_id_put_lambda" {
@@ -1978,7 +1881,7 @@ resource "aws_api_gateway_integration" "sprints_id_put_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.sprints_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["sprints-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "sprints_id_delete_lambda" {
@@ -1988,7 +1891,7 @@ resource "aws_api_gateway_integration" "sprints_id_delete_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.sprints_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["sprints-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "sprints_id_options_lambda" {
@@ -1998,7 +1901,7 @@ resource "aws_api_gateway_integration" "sprints_id_options_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.sprints_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["sprints-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "sprints_id_sessions_lambda" {
@@ -2008,7 +1911,7 @@ resource "aws_api_gateway_integration" "sprints_id_sessions_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.sprints_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["sprints-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "sprints_id_sessions_options_lambda" {
@@ -2018,7 +1921,7 @@ resource "aws_api_gateway_integration" "sprints_id_sessions_options_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.sprints_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["sprints-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "sprints_id_sessions_sessionid_put_lambda" {
@@ -2028,7 +1931,7 @@ resource "aws_api_gateway_integration" "sprints_id_sessions_sessionid_put_lambda
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.sprints_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["sprints-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "sprints_id_sessions_sessionid_delete_lambda" {
@@ -2038,7 +1941,7 @@ resource "aws_api_gateway_integration" "sprints_id_sessions_sessionid_delete_lam
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.sprints_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["sprints-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "sprints_id_sessions_sessionid_options_lambda" {
@@ -2048,7 +1951,7 @@ resource "aws_api_gateway_integration" "sprints_id_sessions_sessionid_options_la
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.sprints_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["sprints-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "sprints_id_sessions_sessionid_register_lambda" {
@@ -2058,7 +1961,7 @@ resource "aws_api_gateway_integration" "sprints_id_sessions_sessionid_register_l
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.sprints_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["sprints-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "sprints_id_sessions_sessionid_register_options_lambda" {
@@ -2068,7 +1971,7 @@ resource "aws_api_gateway_integration" "sprints_id_sessions_sessionid_register_o
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.sprints_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["sprints-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "sprints_id_register_lambda" {
@@ -2078,7 +1981,7 @@ resource "aws_api_gateway_integration" "sprints_id_register_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.sprints_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["sprints-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "sprints_id_register_options_lambda" {
@@ -2088,7 +1991,7 @@ resource "aws_api_gateway_integration" "sprints_id_register_options_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.sprints_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["sprints-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "sprints_id_submit_lambda" {
@@ -2098,7 +2001,7 @@ resource "aws_api_gateway_integration" "sprints_id_submit_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.sprints_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["sprints-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "sprints_id_submit_options_lambda" {
@@ -2108,7 +2011,7 @@ resource "aws_api_gateway_integration" "sprints_id_submit_options_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.sprints_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["sprints-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "sprints_id_submissions_submissionid_review_lambda" {
@@ -2118,7 +2021,7 @@ resource "aws_api_gateway_integration" "sprints_id_submissions_submissionid_revi
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.sprints_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["sprints-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "sprints_id_submissions_submissionid_review_options_lambda" {
@@ -2143,6 +2046,7 @@ resource "aws_api_gateway_method_response" "sprints_id_submissions_submissionid_
     "method.response.header.Access-Control-Allow-Headers" = true
     "method.response.header.Access-Control-Allow-Methods" = true
     "method.response.header.Access-Control-Allow-Origin"  = true
+    "method.response.header.Access-Control-Max-Age"       = true
   }
 
   depends_on = [aws_api_gateway_method.sprints_id_submissions_submissionid_review_options]
@@ -2158,6 +2062,7 @@ resource "aws_api_gateway_integration_response" "sprints_id_submissions_submissi
     "method.response.header.Access-Control-Allow-Headers" = "'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token'"
     "method.response.header.Access-Control-Allow-Methods" = "'POST,OPTIONS'"
     "method.response.header.Access-Control-Allow-Origin"  = "'*'"
+    "method.response.header.Access-Control-Max-Age"       = "'7200'"
   }
 
   depends_on = [aws_api_gateway_integration.sprints_id_submissions_submissionid_review_options_lambda]
@@ -2170,7 +2075,7 @@ resource "aws_api_gateway_integration" "sprints_id_forum_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.sprints_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["sprints-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "sprints_id_forum_options_lambda" {
@@ -2180,7 +2085,7 @@ resource "aws_api_gateway_integration" "sprints_id_forum_options_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.sprints_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["sprints-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "sprints_id_forum_postid_reply_lambda" {
@@ -2190,7 +2095,7 @@ resource "aws_api_gateway_integration" "sprints_id_forum_postid_reply_lambda" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.sprints_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["sprints-crud"].invoke_arn
 }
 
 resource "aws_api_gateway_integration" "sprints_id_forum_postid_reply_options_lambda" {
@@ -2200,7 +2105,7 @@ resource "aws_api_gateway_integration" "sprints_id_forum_postid_reply_options_la
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.sprints_crud.invoke_arn
+  uri                     = aws_lambda_alias.live["sprints-crud"].invoke_arn
 }
 
 # Lambda Permissions for API Gateway
@@ -2208,14 +2113,6 @@ resource "aws_lambda_permission" "api_users" {
   statement_id  = "AllowExecutionFromAPIGateway"
   action        = "lambda:InvokeFunction"
   function_name = aws_lambda_function.users_crud.function_name
-  principal     = "apigateway.amazonaws.com"
-  source_arn    = "${aws_api_gateway_rest_api.api.execution_arn}/*/*"
-}
-
-resource "aws_lambda_permission" "api_user_profile_creation" {
-  statement_id  = "AllowExecutionFromAPIGateway"
-  action        = "lambda:InvokeFunction"
-  function_name = aws_lambda_function.user_profile_creation.function_name
   principal     = "apigateway.amazonaws.com"
   source_arn    = "${aws_api_gateway_rest_api.api.execution_arn}/*/*"
 }
@@ -2254,349 +2151,361 @@ resource "aws_lambda_permission" "api_sprints_crud" {
 
 # API Gateway Deployment
 resource "aws_api_gateway_deployment" "api" {
-  # Force new deployment when Lambda code changes
+  # Release the API whenever anything it is made of changes.
   triggers = {
-    redeployment = sha1(jsonencode([
-      aws_api_gateway_rest_api.api.minimum_compression_size,
-      aws_api_gateway_integration.users_id_delete_lambda.id,
-      aws_lambda_function.users_crud.source_code_hash,
-      aws_api_gateway_integration.meetups_id_delete_lambda.id,
-      aws_api_gateway_integration.meetups_id_end_lambda.id,
-      aws_api_gateway_integration.meetups_id_end_options_lambda.id,
-      aws_api_gateway_integration.meetups_sync_meetup_lambda.id,
-      aws_api_gateway_integration.meetups_sync_meetup_options_lambda.id,
-      aws_api_gateway_integration.meetups_id_photos_post_lambda.id,
-      aws_api_gateway_integration.meetups_id_photos_delete_lambda.id,
-      aws_api_gateway_integration.meetups_id_photos_options_lambda.id,
-      aws_api_gateway_integration.meetups_id_report_post_lambda.id,
-      aws_api_gateway_integration.meetups_id_report_options_lambda.id,
-      aws_api_gateway_integration.meetups_id_mark_attendance_lambda.id,
-      aws_api_gateway_integration.meetups_id_mark_attendance_options_lambda.id,
-      # Speaker invitations + code of conduct
-      aws_api_gateway_integration.meetups_id_invite_speaker_post_lambda.id,
-      aws_api_gateway_integration.meetups_id_invite_speaker_options_lambda.id,
-      aws_api_gateway_integration.meetups_id_speaker_invite_token_get_lambda.id,
-      aws_api_gateway_integration.meetups_id_speaker_invite_token_post_lambda.id,
-      aws_api_gateway_integration.meetups_id_speaker_invite_token_options_lambda.id,
-      # Meetup feedback (post-event self-service attendance)
-      aws_api_gateway_integration.meetups_id_feedback_post_lambda.id,
-      aws_api_gateway_integration.meetups_id_feedback_get_lambda.id,
-      aws_api_gateway_integration.meetups_id_feedback_options_mock.id,
-      aws_api_gateway_integration.meetups_id_feedback_me_get_lambda.id,
-      aws_api_gateway_integration.meetups_id_feedback_me_options_mock.id,
-      aws_api_gateway_integration.meetups_id_feedback_settings_patch_lambda.id,
-      aws_api_gateway_integration.meetups_id_feedback_settings_options_mock.id,
-      aws_api_gateway_integration.sprints_id_sessions_sessionid_register_lambda.id,
-      aws_api_gateway_integration.sprints_id_sessions_sessionid_register_options_lambda.id,
-      aws_api_gateway_integration.upload_lambda.id,
-      aws_api_gateway_integration.upload_options_lambda.id,
-      aws_lambda_function.sprints_crud.source_code_hash,
-      aws_lambda_function.meetups_crud.source_code_hash,
-      aws_api_gateway_integration.discussions_get_lambda.id,
-      aws_api_gateway_integration.discussions_post_lambda.id,
-      aws_api_gateway_integration.discussions_options_lambda.id,
-      aws_lambda_function.discussions_crud.source_code_hash,
-      aws_api_gateway_integration.store_items_get_lambda.id,
-      aws_api_gateway_integration.store_items_post_lambda.id,
-      aws_api_gateway_integration.store_orders_get_lambda.id,
-      aws_lambda_function.store_crud.source_code_hash,
-      aws_lambda_function.user_roles_crud.source_code_hash,
-      aws_lambda_function.points_crud.source_code_hash,
-      aws_api_gateway_integration.users_roles_get_lambda.id,
-      aws_api_gateway_integration.users_id_roles_get_lambda.id,
-      aws_api_gateway_integration.users_points_activities_get_lambda.id,
-      aws_api_gateway_integration.users_id_points_activities_get_lambda.id,
-      aws_lambda_function.cloud_clubs_crud.source_code_hash,
-      aws_lambda_function.spotlight_crud.source_code_hash,
-      aws_api_gateway_integration.spotlight_id_put_lambda.id,
-      aws_lambda_function.aws_events_crud.source_code_hash,
-      # Community achievements (admin-managed cards)
-      aws_lambda_function.achievements_crud.source_code_hash,
-      # Badges (OB v2)
-      aws_lambda_function.badges_crud.source_code_hash,
-      aws_api_gateway_integration.ob2_issuer_get.id,
-      aws_api_gateway_integration.ob2_badges_id_get.id,
-      aws_api_gateway_integration.ob2_images_id_get.id,
-      aws_api_gateway_integration.ob2_assertions_get.id,
-      aws_api_gateway_integration.ob2_assertions_post.id,
-      aws_api_gateway_integration.ob2_assert_id_get.id,
-      aws_api_gateway_integration.ob2_verify_get.id,
-      # OG proxy for social crawlers
-      aws_api_gateway_integration.og_badge_get.id,
-      # Badge definitions CRUD
-      aws_api_gateway_integration.badges_get.id,
-      aws_api_gateway_integration.badges_post.id,
-      aws_api_gateway_integration.badges_id_get.id,
-      aws_api_gateway_integration.badges_id_put.id,
-      aws_api_gateway_integration.badges_id_delete.id,
-      aws_api_gateway_integration.badges_id_award_post.id,
-      aws_api_gateway_integration.badges_id_award_delete.id,
-      aws_api_gateway_integration.badges_id_award_options.id,
-      # Stats endpoint (lightweight home-page aggregate counts)
-      aws_api_gateway_integration.stats_get_lambda.id,
-      aws_api_gateway_integration.stats_options.id,
-      aws_lambda_function.stats_crud.source_code_hash,
-      # Kironomics (usage tracking + leaderboard)
-      aws_api_gateway_integration.kironomics_any_lambda.id,
-      aws_api_gateway_integration.kironomics_proxy_any_lambda.id,
-      aws_lambda_function.kironomics_crud.source_code_hash,
-      # Kiro University build-along campaign
-      aws_api_gateway_integration.campaign_any_lambda.id,
-      aws_api_gateway_integration.campaign_proxy_any_lambda.id,
-      aws_lambda_function.campaign_crud.source_code_hash,
-      # Circles (renamed from certification-groups): force redeploy so the
-      # new /circles path + renamed Lambda go live on the stage.
-      aws_api_gateway_integration.certification_groups_get_lambda.id,
-      aws_api_gateway_integration.certification_groups_post_lambda.id,
-      aws_api_gateway_integration.certification_groups_id_get_lambda.id,
-      aws_api_gateway_integration.certification_groups_id_messages_post_lambda.id,
-      aws_lambda_function.certifications_crud.source_code_hash,
-      # Hackathons (teams, mentors, resources, submissions) behind a greedy proxy
-      aws_api_gateway_integration.hackathons_any_lambda.id,
-      aws_api_gateway_integration.hackathons_proxy_any_lambda.id,
-      aws_lambda_function.hackathons_crud.source_code_hash,
-      # Builder Center backfill (claimable articles) behind a greedy proxy
-      aws_api_gateway_integration.builder_center_any_lambda.id,
-      aws_api_gateway_integration.builder_center_proxy_any_lambda.id,
-      aws_lambda_function.builder_center_crud.source_code_hash,
-      # Social media calendar behind a greedy proxy
-      aws_api_gateway_integration.social_proxy_any_lambda.id,
-      aws_lambda_function.social_crud.source_code_hash,
-    ]))
+    redeployment = sha1(join("", [for f in sort(fileset(path.module, "*.tf")) : filesha1("${path.module}/${f}")]))
   }
 
+  # Everything that has to exist before a release. CI fails if a route is
+  # missing from this list (lambda/test/access.test.js).
   depends_on = [
-    aws_api_gateway_integration.users_lambda,
-    aws_api_gateway_integration.users_get_lambda,
-    aws_api_gateway_integration.users_id_get_lambda,
-    aws_api_gateway_integration.users_id_put_lambda,
-    aws_api_gateway_integration.users_id_delete_lambda,
+    aws_lambda_permission.api_live,
+    aws_api_gateway_gateway_response.errors,
+    aws_api_gateway_integration.achievements_lambda,
+    aws_api_gateway_integration.achievements_options,
+    aws_api_gateway_integration.aws_events_lambda,
+    aws_api_gateway_integration.aws_events_options,
+    aws_api_gateway_integration.badges_get,
+    aws_api_gateway_integration.badges_id_award_delete,
+    aws_api_gateway_integration.badges_id_award_options,
+    aws_api_gateway_integration.badges_id_award_post,
+    aws_api_gateway_integration.badges_id_delete,
+    aws_api_gateway_integration.badges_id_get,
+    aws_api_gateway_integration.badges_id_options,
+    aws_api_gateway_integration.badges_id_put,
+    aws_api_gateway_integration.badges_options,
+    aws_api_gateway_integration.badges_post,
+    aws_api_gateway_integration.builder_center_any_lambda,
+    aws_api_gateway_integration.builder_center_proxy_any_lambda,
+    aws_api_gateway_integration.campaign_any_lambda,
+    aws_api_gateway_integration.campaign_proxy_any_lambda,
+    aws_api_gateway_integration.certification_groups_get_lambda,
+    aws_api_gateway_integration.certification_groups_id_delete_lambda,
+    aws_api_gateway_integration.certification_groups_id_get_lambda,
+    aws_api_gateway_integration.certification_groups_id_join_options_lambda,
+    aws_api_gateway_integration.certification_groups_id_join_post_lambda,
+    aws_api_gateway_integration.certification_groups_id_leave_options_lambda,
+    aws_api_gateway_integration.certification_groups_id_leave_post_lambda,
+    aws_api_gateway_integration.certification_groups_id_messages_messageid_delete_lambda,
+    aws_api_gateway_integration.certification_groups_id_messages_messageid_like_options_lambda,
+    aws_api_gateway_integration.certification_groups_id_messages_messageid_like_post_lambda,
+    aws_api_gateway_integration.certification_groups_id_messages_messageid_options_lambda,
+    aws_api_gateway_integration.certification_groups_id_messages_messageid_put_lambda,
+    aws_api_gateway_integration.certification_groups_id_messages_messageid_replies_options_lambda,
+    aws_api_gateway_integration.certification_groups_id_messages_messageid_replies_post_lambda,
+    aws_api_gateway_integration.certification_groups_id_messages_messageid_replies_replyid_delete_lambda,
+    aws_api_gateway_integration.certification_groups_id_messages_messageid_replies_replyid_like_options_lambda,
+    aws_api_gateway_integration.certification_groups_id_messages_messageid_replies_replyid_like_post_lambda,
+    aws_api_gateway_integration.certification_groups_id_messages_messageid_replies_replyid_options_lambda,
+    aws_api_gateway_integration.certification_groups_id_messages_messageid_replies_replyid_put_lambda,
+    aws_api_gateway_integration.certification_groups_id_messages_options_lambda,
+    aws_api_gateway_integration.certification_groups_id_messages_post_lambda,
+    aws_api_gateway_integration.certification_groups_id_options_lambda,
+    aws_api_gateway_integration.certification_groups_id_put_lambda,
+    aws_api_gateway_integration.certification_groups_id_sessions_options_lambda,
+    aws_api_gateway_integration.certification_groups_id_sessions_post_lambda,
+    aws_api_gateway_integration.certification_groups_id_sessions_sessionid_delete_lambda,
+    aws_api_gateway_integration.certification_groups_id_sessions_sessionid_options_lambda,
+    aws_api_gateway_integration.certification_groups_id_sessions_sessionid_put_lambda,
+    aws_api_gateway_integration.certification_groups_options_lambda,
+    aws_api_gateway_integration.certification_groups_post_lambda,
+    aws_api_gateway_integration.cloud_clubs_id_assign_tasks_options,
+    aws_api_gateway_integration.cloud_clubs_id_assign_tasks_post_lambda,
+    aws_api_gateway_integration.cloud_clubs_id_delete_lambda,
+    aws_api_gateway_integration.cloud_clubs_id_events_options,
+    aws_api_gateway_integration.cloud_clubs_id_events_post_lambda,
+    aws_api_gateway_integration.cloud_clubs_id_lambda,
+    aws_api_gateway_integration.cloud_clubs_id_members_delete_lambda,
+    aws_api_gateway_integration.cloud_clubs_id_members_options,
+    aws_api_gateway_integration.cloud_clubs_id_members_post_lambda,
+    aws_api_gateway_integration.cloud_clubs_id_options,
+    aws_api_gateway_integration.cloud_clubs_id_put_lambda,
+    aws_api_gateway_integration.cloud_clubs_id_tasks_options,
+    aws_api_gateway_integration.cloud_clubs_id_tasks_post_lambda,
+    aws_api_gateway_integration.cloud_clubs_id_tasks_taskid_delete_lambda,
+    aws_api_gateway_integration.cloud_clubs_id_tasks_taskid_options,
+    aws_api_gateway_integration.cloud_clubs_id_tasks_taskid_put_lambda,
+    aws_api_gateway_integration.cloud_clubs_id_tasks_taskid_submit_options,
+    aws_api_gateway_integration.cloud_clubs_id_tasks_taskid_submit_post_lambda,
+    aws_api_gateway_integration.cloud_clubs_lambda,
+    aws_api_gateway_integration.cloud_clubs_options,
+    aws_api_gateway_integration.cloud_clubs_post_lambda,
+    aws_api_gateway_integration.cloud_clubs_submissions_get_lambda,
+    aws_api_gateway_integration.cloud_clubs_submissions_id_review_options,
+    aws_api_gateway_integration.cloud_clubs_submissions_id_review_post_lambda,
+    aws_api_gateway_integration.cloud_clubs_submissions_options,
+    aws_api_gateway_integration.cloud_clubs_tasks_get_lambda,
+    aws_api_gateway_integration.cloud_clubs_tasks_id_delete_lambda,
+    aws_api_gateway_integration.cloud_clubs_tasks_id_options,
+    aws_api_gateway_integration.cloud_clubs_tasks_id_put_lambda,
+    aws_api_gateway_integration.cloud_clubs_tasks_options,
+    aws_api_gateway_integration.cloud_clubs_tasks_post_lambda,
+    aws_api_gateway_integration.colleges_id_assign_tasks_options,
+    aws_api_gateway_integration.colleges_id_assign_tasks_post_lambda,
+    aws_api_gateway_integration.colleges_id_delete_lambda,
+    aws_api_gateway_integration.colleges_id_events_options,
+    aws_api_gateway_integration.colleges_id_events_post_lambda,
+    aws_api_gateway_integration.colleges_id_lambda,
+    aws_api_gateway_integration.colleges_id_members_delete_lambda,
+    aws_api_gateway_integration.colleges_id_members_options,
+    aws_api_gateway_integration.colleges_id_members_post_lambda,
+    aws_api_gateway_integration.colleges_id_options,
+    aws_api_gateway_integration.colleges_id_put_lambda,
+    aws_api_gateway_integration.colleges_id_tasks_options,
+    aws_api_gateway_integration.colleges_id_tasks_post_lambda,
+    aws_api_gateway_integration.colleges_id_tasks_taskid_delete_lambda,
+    aws_api_gateway_integration.colleges_id_tasks_taskid_options,
+    aws_api_gateway_integration.colleges_id_tasks_taskid_put_lambda,
+    aws_api_gateway_integration.colleges_id_tasks_taskid_submit_options,
+    aws_api_gateway_integration.colleges_id_tasks_taskid_submit_post_lambda,
+    aws_api_gateway_integration.colleges_lambda,
+    aws_api_gateway_integration.colleges_options,
+    aws_api_gateway_integration.colleges_post_lambda,
+    aws_api_gateway_integration.colleges_submissions_get_lambda,
+    aws_api_gateway_integration.colleges_submissions_id_review_options,
+    aws_api_gateway_integration.colleges_submissions_id_review_post_lambda,
+    aws_api_gateway_integration.colleges_submissions_options,
+    aws_api_gateway_integration.colleges_tasks_get_lambda,
+    aws_api_gateway_integration.colleges_tasks_id_delete_lambda,
+    aws_api_gateway_integration.colleges_tasks_id_options,
+    aws_api_gateway_integration.colleges_tasks_id_put_lambda,
+    aws_api_gateway_integration.colleges_tasks_options,
+    aws_api_gateway_integration.colleges_tasks_post_lambda,
+    aws_api_gateway_integration.discussions_get_lambda,
+    aws_api_gateway_integration.discussions_id_delete_lambda,
+    aws_api_gateway_integration.discussions_id_get_lambda,
+    aws_api_gateway_integration.discussions_id_like_options_lambda,
+    aws_api_gateway_integration.discussions_id_like_post_lambda,
+    aws_api_gateway_integration.discussions_id_options_lambda,
+    aws_api_gateway_integration.discussions_id_put_lambda,
+    aws_api_gateway_integration.discussions_id_replies_like_options_lambda,
+    aws_api_gateway_integration.discussions_id_replies_like_post_lambda,
+    aws_api_gateway_integration.discussions_id_replies_options_lambda,
+    aws_api_gateway_integration.discussions_id_replies_post_lambda,
+    aws_api_gateway_integration.discussions_id_replies_replyid_delete_lambda,
+    aws_api_gateway_integration.discussions_id_replies_replyid_options_lambda,
+    aws_api_gateway_integration.discussions_id_replies_replyid_put_lambda,
+    aws_api_gateway_integration.discussions_options_lambda,
+    aws_api_gateway_integration.discussions_post_lambda,
+    aws_api_gateway_integration.hackathons_any_lambda,
+    aws_api_gateway_integration.hackathons_proxy_any_lambda,
+    aws_api_gateway_integration.kironomics_any_lambda,
+    aws_api_gateway_integration.kironomics_proxy_any_lambda,
     aws_api_gateway_integration.meetup_verify_lambda,
     aws_api_gateway_integration.meetups_get_lambda,
-    aws_api_gateway_integration.meetups_post_lambda,
-    aws_api_gateway_integration.meetups_id_get_lambda,
-    aws_api_gateway_integration.meetups_id_put_lambda,
     aws_api_gateway_integration.meetups_id_delete_lambda,
-    aws_api_gateway_integration.meetups_id_publish_lambda,
     aws_api_gateway_integration.meetups_id_end_lambda,
-    aws_api_gateway_integration.meetups_sync_meetup_lambda,
-    aws_api_gateway_integration.meetups_sync_meetup_options_lambda,
-    aws_api_gateway_integration_response.meetups_sync_meetup_options,
-    aws_api_gateway_integration.meetups_id_photos_post_lambda,
-    aws_api_gateway_integration.meetups_id_photos_delete_lambda,
-    aws_api_gateway_integration.meetups_id_photos_options_lambda,
-    aws_api_gateway_integration.meetups_id_report_post_lambda,
-    aws_api_gateway_integration.meetups_id_report_options_lambda,
-    aws_api_gateway_integration_response.meetups_id_report_post,
-    aws_api_gateway_integration_response.meetups_id_report_options,
-    aws_api_gateway_integration.meetups_id_register_lambda,
-    aws_api_gateway_integration.meetups_id_participants_lambda,
-    aws_api_gateway_integration.meetups_id_feedback_post_lambda,
+    aws_api_gateway_integration.meetups_id_end_options_lambda,
     aws_api_gateway_integration.meetups_id_feedback_get_lambda,
-    aws_api_gateway_integration.meetups_id_feedback_options_mock,
     aws_api_gateway_integration.meetups_id_feedback_me_get_lambda,
     aws_api_gateway_integration.meetups_id_feedback_me_options_mock,
-    aws_api_gateway_integration.meetups_id_feedback_settings_patch_lambda,
+    aws_api_gateway_integration.meetups_id_feedback_options_mock,
+    aws_api_gateway_integration.meetups_id_feedback_post_lambda,
     aws_api_gateway_integration.meetups_id_feedback_settings_options_mock,
-    aws_api_gateway_integration.upload_lambda,
-    aws_api_gateway_integration.upload_options_lambda,
+    aws_api_gateway_integration.meetups_id_feedback_settings_patch_lambda,
+    aws_api_gateway_integration.meetups_id_get_lambda,
+    aws_api_gateway_integration.meetups_id_invite_speaker_options_lambda,
+    aws_api_gateway_integration.meetups_id_invite_speaker_post_lambda,
+    aws_api_gateway_integration.meetups_id_mark_attendance_lambda,
+    aws_api_gateway_integration.meetups_id_mark_attendance_options_lambda,
+    aws_api_gateway_integration.meetups_id_options_lambda,
+    aws_api_gateway_integration.meetups_id_participants_lambda,
+    aws_api_gateway_integration.meetups_id_participants_options_lambda,
+    aws_api_gateway_integration.meetups_id_photos_delete_lambda,
+    aws_api_gateway_integration.meetups_id_photos_options_lambda,
+    aws_api_gateway_integration.meetups_id_photos_post_lambda,
+    aws_api_gateway_integration.meetups_id_publish_lambda,
+    aws_api_gateway_integration.meetups_id_publish_options_lambda,
+    aws_api_gateway_integration.meetups_id_put_lambda,
+    aws_api_gateway_integration.meetups_id_register_lambda,
+    aws_api_gateway_integration.meetups_id_register_options_lambda,
+    aws_api_gateway_integration.meetups_id_report_options_lambda,
+    aws_api_gateway_integration.meetups_id_report_post_lambda,
+    aws_api_gateway_integration.meetups_id_speaker_invite_token_get_lambda,
+    aws_api_gateway_integration.meetups_id_speaker_invite_token_options_lambda,
+    aws_api_gateway_integration.meetups_id_speaker_invite_token_post_lambda,
+    aws_api_gateway_integration.meetups_options_lambda,
+    aws_api_gateway_integration.meetups_post_lambda,
+    aws_api_gateway_integration.meetups_sync_meetup_lambda,
+    aws_api_gateway_integration.meetups_sync_meetup_options_lambda,
+    aws_api_gateway_integration.ob2_assert_id_get,
+    aws_api_gateway_integration.ob2_assert_id_options,
+    aws_api_gateway_integration.ob2_assertions_get,
+    aws_api_gateway_integration.ob2_assertions_options,
+    aws_api_gateway_integration.ob2_assertions_post,
+    aws_api_gateway_integration.ob2_badges_id_get,
+    aws_api_gateway_integration.ob2_badges_id_options,
+    aws_api_gateway_integration.ob2_images_id_get,
+    aws_api_gateway_integration.ob2_images_id_options,
+    aws_api_gateway_integration.ob2_issuer_get,
+    aws_api_gateway_integration.ob2_issuer_options,
+    aws_api_gateway_integration.ob2_verify_get,
+    aws_api_gateway_integration.ob2_verify_options,
+    aws_api_gateway_integration.og_badge_get,
+    aws_api_gateway_integration.og_badge_options,
+    aws_api_gateway_integration.social_proxy_any_lambda,
+    aws_api_gateway_integration.spotlight_get_lambda,
+    aws_api_gateway_integration.spotlight_id_delete_lambda,
+    aws_api_gateway_integration.spotlight_id_get_lambda,
+    aws_api_gateway_integration.spotlight_id_options_lambda,
+    aws_api_gateway_integration.spotlight_id_put_lambda,
+    aws_api_gateway_integration.spotlight_id_review_options_lambda,
+    aws_api_gateway_integration.spotlight_id_review_post_lambda,
+    aws_api_gateway_integration.spotlight_options_lambda,
+    aws_api_gateway_integration.spotlight_post_lambda,
     aws_api_gateway_integration.sprints_get_lambda,
-    aws_api_gateway_integration.sprints_post_lambda,
-    aws_api_gateway_integration.sprints_options_lambda,
-    aws_api_gateway_integration.sprints_id_get_lambda,
-    aws_api_gateway_integration.sprints_id_put_lambda,
     aws_api_gateway_integration.sprints_id_delete_lambda,
-    aws_api_gateway_integration.sprints_id_options_lambda,
-    aws_api_gateway_integration.sprints_id_sessions_lambda,
-    aws_api_gateway_integration.sprints_id_sessions_options_lambda,
-    aws_api_gateway_integration.sprints_id_sessions_sessionid_put_lambda,
-    aws_api_gateway_integration.sprints_id_sessions_sessionid_delete_lambda,
-    aws_api_gateway_integration.sprints_id_sessions_sessionid_options_lambda,
-    aws_api_gateway_integration.sprints_id_sessions_sessionid_register_lambda,
-    aws_api_gateway_integration.sprints_id_sessions_sessionid_register_options_lambda,
-    aws_api_gateway_integration.sprints_id_register_lambda,
-    aws_api_gateway_integration.sprints_id_register_options_lambda,
-    aws_api_gateway_integration.sprints_id_submit_lambda,
-    aws_api_gateway_integration.sprints_id_submit_options_lambda,
-    aws_api_gateway_integration.sprints_id_submissions_submissionid_review_lambda,
-    aws_api_gateway_integration.sprints_id_submissions_submissionid_review_options_lambda,
     aws_api_gateway_integration.sprints_id_forum_lambda,
     aws_api_gateway_integration.sprints_id_forum_options_lambda,
     aws_api_gateway_integration.sprints_id_forum_postid_reply_lambda,
     aws_api_gateway_integration.sprints_id_forum_postid_reply_options_lambda,
-    aws_api_gateway_integration.discussions_get_lambda,
-    aws_api_gateway_integration.discussions_post_lambda,
-    aws_api_gateway_integration.discussions_options_lambda,
-    aws_api_gateway_integration.discussions_id_get_lambda,
-    aws_api_gateway_integration.discussions_id_put_lambda,
-    aws_api_gateway_integration.discussions_id_delete_lambda,
-    aws_api_gateway_integration.discussions_id_options_lambda,
-    aws_api_gateway_integration.discussions_id_replies_post_lambda,
-    aws_api_gateway_integration.discussions_id_replies_options_lambda,
-    aws_api_gateway_integration.discussions_id_replies_replyid_put_lambda,
-    aws_api_gateway_integration.discussions_id_replies_replyid_delete_lambda,
-    aws_api_gateway_integration.discussions_id_replies_replyid_options_lambda,
-    aws_api_gateway_integration.discussions_id_like_post_lambda,
-    aws_api_gateway_integration.discussions_id_like_options_lambda,
-    aws_api_gateway_integration.discussions_id_replies_like_post_lambda,
-    aws_api_gateway_integration.discussions_id_replies_like_options_lambda,
+    aws_api_gateway_integration.sprints_id_get_lambda,
+    aws_api_gateway_integration.sprints_id_options_lambda,
+    aws_api_gateway_integration.sprints_id_put_lambda,
+    aws_api_gateway_integration.sprints_id_register_lambda,
+    aws_api_gateway_integration.sprints_id_register_options_lambda,
+    aws_api_gateway_integration.sprints_id_sessions_lambda,
+    aws_api_gateway_integration.sprints_id_sessions_options_lambda,
+    aws_api_gateway_integration.sprints_id_sessions_sessionid_delete_lambda,
+    aws_api_gateway_integration.sprints_id_sessions_sessionid_options_lambda,
+    aws_api_gateway_integration.sprints_id_sessions_sessionid_put_lambda,
+    aws_api_gateway_integration.sprints_id_sessions_sessionid_register_lambda,
+    aws_api_gateway_integration.sprints_id_sessions_sessionid_register_options_lambda,
+    aws_api_gateway_integration.sprints_id_submissions_submissionid_review_lambda,
+    aws_api_gateway_integration.sprints_id_submissions_submissionid_review_options_lambda,
+    aws_api_gateway_integration.sprints_id_submit_lambda,
+    aws_api_gateway_integration.sprints_id_submit_options_lambda,
+    aws_api_gateway_integration.sprints_options_lambda,
+    aws_api_gateway_integration.sprints_post_lambda,
+    aws_api_gateway_integration.stats_get_lambda,
+    aws_api_gateway_integration.stats_options,
     aws_api_gateway_integration.store_items_get_lambda,
-    aws_api_gateway_integration.store_items_post_lambda,
-    aws_api_gateway_integration.store_items_options_lambda,
-    aws_api_gateway_integration.store_items_id_get_lambda,
-    aws_api_gateway_integration.store_items_id_put_lambda,
     aws_api_gateway_integration.store_items_id_delete_lambda,
+    aws_api_gateway_integration.store_items_id_get_lambda,
     aws_api_gateway_integration.store_items_id_options_lambda,
-    aws_api_gateway_integration.store_items_id_redeem_post_lambda,
+    aws_api_gateway_integration.store_items_id_put_lambda,
     aws_api_gateway_integration.store_items_id_redeem_options_lambda,
+    aws_api_gateway_integration.store_items_id_redeem_post_lambda,
+    aws_api_gateway_integration.store_items_options_lambda,
+    aws_api_gateway_integration.store_items_post_lambda,
     aws_api_gateway_integration.store_orders_get_lambda,
-    aws_api_gateway_integration.store_orders_post_lambda,
-    aws_api_gateway_integration.store_orders_options_lambda,
+    aws_api_gateway_integration.store_orders_id_assign_code_options_lambda,
+    aws_api_gateway_integration.store_orders_id_assign_code_patch_lambda,
     aws_api_gateway_integration.store_orders_id_get_lambda,
     aws_api_gateway_integration.store_orders_id_options_lambda,
-    aws_api_gateway_integration.store_orders_id_status_patch_lambda,
     aws_api_gateway_integration.store_orders_id_status_options_lambda,
-    aws_api_gateway_integration.store_orders_id_assign_code_patch_lambda,
-    aws_api_gateway_integration.store_orders_id_assign_code_options_lambda,
-    # User Roles integrations
-    aws_api_gateway_integration.users_roles_get_lambda,
-    aws_api_gateway_integration.users_roles_post_lambda,
-    aws_api_gateway_integration.users_roles_options_lambda,
-    aws_api_gateway_integration.users_id_roles_get_lambda,
-    aws_api_gateway_integration.users_id_roles_options_lambda,
-    aws_api_gateway_integration.users_roles_id_delete_lambda,
-    aws_api_gateway_integration.users_roles_id_options_lambda,
-    # Points integrations
-    aws_api_gateway_integration.users_points_activities_get_lambda,
-    aws_api_gateway_integration.users_points_activities_options_lambda,
-    aws_api_gateway_integration.users_points_award_post_lambda,
-    aws_api_gateway_integration.users_points_award_options_lambda,
-    aws_api_gateway_integration.users_id_points_get_lambda,
-    aws_api_gateway_integration.users_id_points_options_lambda,
+    aws_api_gateway_integration.store_orders_id_status_patch_lambda,
+    aws_api_gateway_integration.store_orders_options_lambda,
+    aws_api_gateway_integration.store_orders_post_lambda,
+    aws_api_gateway_integration.upload_lambda,
+    aws_api_gateway_integration.upload_options_lambda,
+    aws_api_gateway_integration.users_get_lambda,
+    aws_api_gateway_integration.users_id_delete_lambda,
+    aws_api_gateway_integration.users_id_get_lambda,
+    aws_api_gateway_integration.users_id_options_lambda,
     aws_api_gateway_integration.users_id_points_activities_get_lambda,
     aws_api_gateway_integration.users_id_points_activities_options_lambda,
-    # Cloud Clubs integrations
-    aws_api_gateway_integration.cloud_clubs_lambda,
-    aws_api_gateway_integration.cloud_clubs_post_lambda,
-    aws_api_gateway_integration.cloud_clubs_options,
-    aws_api_gateway_integration.cloud_clubs_id_lambda,
-    aws_api_gateway_integration.cloud_clubs_id_put_lambda,
-    aws_api_gateway_integration.cloud_clubs_id_delete_lambda,
-    aws_api_gateway_integration.cloud_clubs_id_options,
-    aws_api_gateway_integration.cloud_clubs_id_tasks_post_lambda,
-    aws_api_gateway_integration.cloud_clubs_id_tasks_options,
-    aws_api_gateway_integration.cloud_clubs_id_tasks_taskid_put_lambda,
-    aws_api_gateway_integration.cloud_clubs_id_tasks_taskid_delete_lambda,
-    aws_api_gateway_integration.cloud_clubs_id_tasks_taskid_options,
-    aws_api_gateway_integration.cloud_clubs_id_events_post_lambda,
-    aws_api_gateway_integration.cloud_clubs_id_events_options,
-    aws_api_gateway_integration.cloud_clubs_id_members_post_lambda,
-    aws_api_gateway_integration.cloud_clubs_id_members_delete_lambda,
-    aws_api_gateway_integration.cloud_clubs_id_members_options,
-    aws_api_gateway_integration.cloud_clubs_id_assign_tasks_post_lambda,
-    aws_api_gateway_integration.cloud_clubs_id_assign_tasks_options,
-    aws_api_gateway_integration.cloud_clubs_id_tasks_taskid_submit_post_lambda,
-    aws_api_gateway_integration.cloud_clubs_id_tasks_taskid_submit_options,
-    aws_api_gateway_integration.cloud_clubs_submissions_get_lambda,
-    aws_api_gateway_integration.cloud_clubs_submissions_options,
-    aws_api_gateway_integration.cloud_clubs_submissions_id_review_post_lambda,
-    aws_api_gateway_integration.cloud_clubs_submissions_id_review_options,
-    aws_api_gateway_integration.cloud_clubs_tasks_get_lambda,
-    aws_api_gateway_integration.cloud_clubs_tasks_post_lambda,
-    aws_api_gateway_integration.cloud_clubs_tasks_options,
-    aws_api_gateway_integration.cloud_clubs_tasks_id_put_lambda,
-    aws_api_gateway_integration.cloud_clubs_tasks_id_delete_lambda,
-    aws_api_gateway_integration.cloud_clubs_tasks_id_options,
-    aws_api_gateway_integration_response.cloud_clubs_options,
+    aws_api_gateway_integration.users_id_points_get_lambda,
+    aws_api_gateway_integration.users_id_points_options_lambda,
+    aws_api_gateway_integration.users_id_put_lambda,
+    aws_api_gateway_integration.users_id_roles_get_lambda,
+    aws_api_gateway_integration.users_id_roles_options_lambda,
+    aws_api_gateway_integration.users_lambda,
+    aws_api_gateway_integration.users_options_lambda,
+    aws_api_gateway_integration.users_points_activities_get_lambda,
+    aws_api_gateway_integration.users_points_activities_options_lambda,
+    aws_api_gateway_integration.users_points_award_options_lambda,
+    aws_api_gateway_integration.users_points_award_post_lambda,
+    aws_api_gateway_integration.users_roles_get_lambda,
+    aws_api_gateway_integration.users_roles_id_delete_lambda,
+    aws_api_gateway_integration.users_roles_id_options_lambda,
+    aws_api_gateway_integration.users_roles_options_lambda,
+    aws_api_gateway_integration.users_roles_post_lambda,
+    aws_api_gateway_integration_response.achievements_options,
+    aws_api_gateway_integration_response.aws_events_options,
+    aws_api_gateway_integration_response.badges_id_award_options,
+    aws_api_gateway_integration_response.badges_id_options,
+    aws_api_gateway_integration_response.badges_options,
+    aws_api_gateway_integration_response.certification_groups_id_join_options,
+    aws_api_gateway_integration_response.certification_groups_id_leave_options,
+    aws_api_gateway_integration_response.certification_groups_id_messages_messageid_like_options,
+    aws_api_gateway_integration_response.certification_groups_id_messages_messageid_options,
+    aws_api_gateway_integration_response.certification_groups_id_messages_messageid_replies_options,
+    aws_api_gateway_integration_response.certification_groups_id_messages_messageid_replies_replyid_like_options,
+    aws_api_gateway_integration_response.certification_groups_id_messages_messageid_replies_replyid_options,
+    aws_api_gateway_integration_response.certification_groups_id_messages_options,
+    aws_api_gateway_integration_response.certification_groups_id_options,
+    aws_api_gateway_integration_response.certification_groups_id_sessions_options,
+    aws_api_gateway_integration_response.certification_groups_id_sessions_sessionid_options,
+    aws_api_gateway_integration_response.certification_groups_options,
+    aws_api_gateway_integration_response.cloud_clubs_id_assign_tasks_options,
+    aws_api_gateway_integration_response.cloud_clubs_id_events_options,
+    aws_api_gateway_integration_response.cloud_clubs_id_members_options,
     aws_api_gateway_integration_response.cloud_clubs_id_options,
     aws_api_gateway_integration_response.cloud_clubs_id_tasks_options,
     aws_api_gateway_integration_response.cloud_clubs_id_tasks_taskid_options,
-    aws_api_gateway_integration_response.cloud_clubs_id_events_options,
-    aws_api_gateway_integration_response.cloud_clubs_id_members_options,
-    aws_api_gateway_integration_response.cloud_clubs_id_assign_tasks_options,
     aws_api_gateway_integration_response.cloud_clubs_id_tasks_taskid_submit_options,
-    aws_api_gateway_integration_response.cloud_clubs_submissions_options,
+    aws_api_gateway_integration_response.cloud_clubs_options,
     aws_api_gateway_integration_response.cloud_clubs_submissions_id_review_options,
-    aws_api_gateway_integration_response.cloud_clubs_tasks_options,
+    aws_api_gateway_integration_response.cloud_clubs_submissions_options,
     aws_api_gateway_integration_response.cloud_clubs_tasks_id_options,
-    # Spotlight integrations
-    aws_api_gateway_integration.spotlight_get_lambda,
-    aws_api_gateway_integration.spotlight_post_lambda,
-    aws_api_gateway_integration.spotlight_options_lambda,
-    aws_api_gateway_integration.spotlight_id_get_lambda,
-    aws_api_gateway_integration.spotlight_id_put_lambda,
-    aws_api_gateway_integration.spotlight_id_delete_lambda,
-    aws_api_gateway_integration.spotlight_id_options_lambda,
-    aws_api_gateway_integration.spotlight_id_review_post_lambda,
-    aws_api_gateway_integration.spotlight_id_review_options_lambda,
-    aws_api_gateway_integration_response.spotlight_options,
+    aws_api_gateway_integration_response.cloud_clubs_tasks_options,
+    aws_api_gateway_integration_response.colleges_id_assign_tasks_options,
+    aws_api_gateway_integration_response.colleges_id_events_options,
+    aws_api_gateway_integration_response.colleges_id_members_options,
+    aws_api_gateway_integration_response.colleges_id_options,
+    aws_api_gateway_integration_response.colleges_id_tasks_options,
+    aws_api_gateway_integration_response.colleges_id_tasks_taskid_options,
+    aws_api_gateway_integration_response.colleges_id_tasks_taskid_submit_options,
+    aws_api_gateway_integration_response.colleges_options,
+    aws_api_gateway_integration_response.colleges_submissions_id_review_options,
+    aws_api_gateway_integration_response.colleges_submissions_options,
+    aws_api_gateway_integration_response.colleges_tasks_id_options,
+    aws_api_gateway_integration_response.colleges_tasks_options,
+    aws_api_gateway_integration_response.discussions_id_like_options,
+    aws_api_gateway_integration_response.discussions_id_options,
+    aws_api_gateway_integration_response.discussions_id_replies_like_options,
+    aws_api_gateway_integration_response.discussions_id_replies_options,
+    aws_api_gateway_integration_response.discussions_id_replies_replyid_options,
+    aws_api_gateway_integration_response.discussions_options,
+    aws_api_gateway_integration_response.meetups_id_end_options,
+    aws_api_gateway_integration_response.meetups_id_feedback_me_options,
+    aws_api_gateway_integration_response.meetups_id_feedback_options,
+    aws_api_gateway_integration_response.meetups_id_feedback_settings_options,
+    aws_api_gateway_integration_response.meetups_id_invite_speaker_options,
+    aws_api_gateway_integration_response.meetups_id_mark_attendance_options,
+    aws_api_gateway_integration_response.meetups_id_options,
+    aws_api_gateway_integration_response.meetups_id_participants_options,
+    aws_api_gateway_integration_response.meetups_id_photos_options,
+    aws_api_gateway_integration_response.meetups_id_publish_options,
+    aws_api_gateway_integration_response.meetups_id_register_options,
+    aws_api_gateway_integration_response.meetups_id_report_options,
+    aws_api_gateway_integration_response.meetups_id_report_post,
+    aws_api_gateway_integration_response.meetups_id_speaker_invite_token_options,
+    aws_api_gateway_integration_response.meetups_options,
+    aws_api_gateway_integration_response.meetups_sync_meetup_options,
+    aws_api_gateway_integration_response.ob2_assert_id_options,
+    aws_api_gateway_integration_response.ob2_assertions_options,
+    aws_api_gateway_integration_response.ob2_badges_id_options,
+    aws_api_gateway_integration_response.ob2_images_id_options,
+    aws_api_gateway_integration_response.ob2_issuer_options,
+    aws_api_gateway_integration_response.ob2_verify_options,
+    aws_api_gateway_integration_response.og_badge_options,
     aws_api_gateway_integration_response.spotlight_id_options,
     aws_api_gateway_integration_response.spotlight_id_review_options,
-    # AWS Events integrations
-    aws_api_gateway_integration.aws_events_lambda,
-    aws_api_gateway_integration.aws_events_options,
-    aws_api_gateway_method_response.aws_events_options_200,
-    aws_api_gateway_integration_response.aws_events_options,
-    # Community achievements integrations
-    aws_api_gateway_integration.achievements_lambda,
-    aws_api_gateway_integration.achievements_options,
-    aws_api_gateway_method_response.achievements_options_200,
-    aws_api_gateway_integration_response.achievements_options,
-    # Badges (OB v2) integrations
-    aws_api_gateway_integration.ob2_issuer_get,
-    aws_api_gateway_integration.ob2_issuer_options,
-    aws_api_gateway_integration_response.ob2_issuer_options,
-    aws_api_gateway_integration.ob2_badges_id_get,
-    aws_api_gateway_integration.ob2_badges_id_options,
-    aws_api_gateway_integration_response.ob2_badges_id_options,
-    aws_api_gateway_integration.ob2_images_id_get,
-    aws_api_gateway_integration.ob2_images_id_options,
-    aws_api_gateway_integration_response.ob2_images_id_options,
-    aws_api_gateway_integration.ob2_assertions_get,
-    aws_api_gateway_integration.ob2_assertions_post,
-    aws_api_gateway_integration.ob2_assertions_options,
-    aws_api_gateway_integration_response.ob2_assertions_options,
-    aws_api_gateway_integration.ob2_assert_id_get,
-    aws_api_gateway_integration.ob2_assert_id_options,
-    aws_api_gateway_integration_response.ob2_assert_id_options,
-    aws_api_gateway_integration.ob2_verify_get,
-    aws_api_gateway_integration.ob2_verify_options,
-    aws_api_gateway_integration_response.ob2_verify_options,
-    # OG proxy
-    aws_api_gateway_integration.og_badge_get,
-    aws_api_gateway_integration.og_badge_options,
-    aws_api_gateway_integration_response.og_badge_options,
-    # Badge definitions CRUD
-    aws_api_gateway_integration.badges_get,
-    aws_api_gateway_integration.badges_post,
-    aws_api_gateway_integration.badges_options,
-    aws_api_gateway_integration_response.badges_options,
-    aws_api_gateway_integration.badges_id_get,
-    aws_api_gateway_integration.badges_id_put,
-    aws_api_gateway_integration.badges_id_delete,
-    aws_api_gateway_integration.badges_id_award_post,
-    aws_api_gateway_integration.badges_id_award_delete,
-    aws_api_gateway_integration_response.badges_id_award_options,
-    aws_api_gateway_integration.badges_id_options,
-    aws_api_gateway_integration_response.badges_id_options,
-    # Stats endpoint
-    aws_api_gateway_integration.stats_get_lambda,
-    aws_api_gateway_integration.stats_options,
+    aws_api_gateway_integration_response.spotlight_options,
+    aws_api_gateway_integration_response.sprints_id_submissions_submissionid_review_options,
     aws_api_gateway_integration_response.stats_options,
-    # Kironomics
-    aws_api_gateway_integration.kironomics_any_lambda,
-    aws_api_gateway_integration.kironomics_proxy_any_lambda,
-    # Kiro University build-along campaign
-    aws_api_gateway_integration.campaign_any_lambda,
-    aws_api_gateway_integration.campaign_proxy_any_lambda,
-    # Hackathons
-    aws_api_gateway_integration.hackathons_any_lambda,
-    aws_api_gateway_integration.hackathons_proxy_any_lambda,
-    # Builder Center backfill
-    aws_api_gateway_integration.builder_center_any_lambda,
-    aws_api_gateway_integration.builder_center_proxy_any_lambda,
-    # Social media calendar
-    aws_api_gateway_integration.social_proxy_any_lambda,
+    aws_api_gateway_integration_response.store_items_id_options,
+    aws_api_gateway_integration_response.store_items_id_redeem_options,
+    aws_api_gateway_integration_response.store_items_options,
+    aws_api_gateway_integration_response.store_orders_id_assign_code_options,
+    aws_api_gateway_integration_response.store_orders_id_options,
+    aws_api_gateway_integration_response.store_orders_id_status_options,
+    aws_api_gateway_integration_response.store_orders_options,
+    aws_api_gateway_integration_response.upload_options,
+    aws_api_gateway_integration_response.users_id_options,
+    aws_api_gateway_integration_response.users_options,
   ]
 
   rest_api_id = aws_api_gateway_rest_api.api.id
@@ -2658,9 +2567,9 @@ resource "aws_cognito_user_pool" "user_pool" {
 
   # Email configuration
   email_configuration {
-    email_sending_account = "DEVELOPER"
-    source_arn            = "arn:aws:ses:us-east-1:333105300941:identity/awsugmdu.in"
-    from_email_address    = "info@awsugmdu.in"
+    email_sending_account = var.sign_up_email_from_ses ? "DEVELOPER" : "COGNITO_DEFAULT"
+    source_arn            = var.sign_up_email_from_ses ? "arn:aws:ses:${data.aws_region.current.name}:${data.aws_caller_identity.current.account_id}:identity/${split("@", var.email_from)[1]}" : null
+    from_email_address    = var.sign_up_email_from_ses ? var.email_from : null
   }
 
   # Tags
@@ -2703,7 +2612,7 @@ resource "aws_cloudfront_distribution" "profile_photos" {
   enabled         = true
   is_ipv6_enabled = true
   comment         = "${var.project_name} Profile Photos CDN"
-  price_class     = "PriceClass_100"
+  price_class     = "PriceClass_200" # includes India
 
   origin {
     domain_name = aws_s3_bucket.profile_photos.bucket_regional_domain_name
@@ -2754,6 +2663,9 @@ resource "aws_cloudfront_distribution" "profile_photos" {
 resource "aws_s3_bucket_policy" "profile_photos_cloudfront" {
   bucket = aws_s3_bucket.profile_photos.id
 
+  # A new bucket refuses this policy until its own access settings are in place.
+  depends_on = [aws_s3_bucket_public_access_block.profile_photos]
+
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
@@ -2786,7 +2698,7 @@ resource "aws_cloudfront_distribution" "meetup_posters" {
   enabled         = true
   is_ipv6_enabled = true
   comment         = "${var.project_name} Meetup Posters CDN"
-  price_class     = "PriceClass_100"
+  price_class     = "PriceClass_200" # includes India
 
   origin {
     domain_name = aws_s3_bucket.meetup_posters.bucket_regional_domain_name
@@ -2836,6 +2748,9 @@ resource "aws_cloudfront_distribution" "meetup_posters" {
 # Update S3 bucket policy to allow CloudFront
 resource "aws_s3_bucket_policy" "meetup_posters_cloudfront" {
   bucket = aws_s3_bucket.meetup_posters.id
+
+  # A new bucket refuses this policy until its own access settings are in place.
+  depends_on = [aws_s3_bucket_public_access_block.meetup_posters]
 
   policy = jsonencode({
     Version = "2012-10-17"
@@ -2904,11 +2819,6 @@ output "cloudfront_profile_photos_domain" {
 output "cloudfront_meetup_posters_domain" {
   description = "CloudFront domain for meetup posters"
   value       = aws_cloudfront_distribution.meetup_posters.domain_name
-}
-
-output "lambda_user_profile_creation_arn" {
-  description = "User Profile Creation Lambda ARN"
-  value       = aws_lambda_function.user_profile_creation.arn
 }
 
 output "lambda_meetup_verification_arn" {

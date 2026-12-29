@@ -7,7 +7,8 @@ const {
   DeleteCommand,
 } = require('@aws-sdk/lib-dynamodb');
 const { randomUUID } = require('crypto');
-const { withVerifiedAuth, callerIsAdmin } = require('./verify-auth');
+const { withAccess } = require('./shared/access');
+const { callerIsAdmin } = require('./shared/verify-auth');
 
 const client = new DynamoDBClient({});
 const docClient = DynamoDBDocumentClient.from(client);
@@ -119,4 +120,4 @@ const handleRequest = async (event) => {
   }
 };
 
-exports.handler = withVerifiedAuth(handleRequest);
+exports.handler = withAccess('achievements', handleRequest);

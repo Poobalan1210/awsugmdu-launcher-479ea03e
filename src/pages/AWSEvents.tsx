@@ -15,7 +15,7 @@ import { uploadFileToS3 } from '@/lib/s3Upload';
 import { useAuth } from '@/contexts/AuthContext';
 import { toast } from 'sonner';
 import { format, parseISO } from 'date-fns';
-import { AWSEvent } from '@/data/mockData';
+import { AWSEvent } from '@/lib/types';
 
 function SubmitProofDialog({ event, user, onSubmitted }: { event: AWSEvent, user: any, onSubmitted: () => void }) {
   const [open, setOpen] = useState(false);

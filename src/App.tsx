@@ -1,4 +1,5 @@
-import { lazy, Suspense, type ComponentType } from "react";
+import { Suspense } from "react";
+import { lazyPage } from "@/lib/lazyPage";
 import { Toaster } from "@/components/ui/toaster";
 import { Toaster as Sonner } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -10,32 +11,7 @@ import { ConfirmHost } from "@/components/common/ConfirmHost";
 import { RouteEffects } from "@/components/common/RouteEffects";
 import Index from "./pages/Index";
 
-// Pages load on demand so the first visit only downloads the home page; the
-// admin console alone is several hundred kB. A chunk that fails to load after a
-// deploy (old tab, new file names) reloads the page once to pick up the new build.
-const CHUNK_RELOAD_KEY = "chunk-reload";
-
-function lazyPage<T extends ComponentType>(load: () => Promise<{ default: T }>) {
-  return lazy(() =>
-    load().then(
-      (mod) => {
-        try { sessionStorage.removeItem(CHUNK_RELOAD_KEY); } catch { /* storage unavailable */ }
-        return mod;
-      },
-      (error) => {
-        let reloaded = true;
-        try {
-          reloaded = Boolean(sessionStorage.getItem(CHUNK_RELOAD_KEY));
-          if (!reloaded) sessionStorage.setItem(CHUNK_RELOAD_KEY, "1");
-        } catch { /* storage unavailable: don't risk a reload loop */ }
-        if (reloaded) throw error;
-        window.location.reload();
-        return new Promise<{ default: T }>(() => {});
-      }
-    )
-  );
-}
-
+// Pages load on demand so the first visit only downloads the home page.
 const Login = lazyPage(() => import("./pages/Login"));
 const Signup = lazyPage(() => import("./pages/Signup"));
 const ForgotPassword = lazyPage(() => import("./pages/ForgotPassword"));

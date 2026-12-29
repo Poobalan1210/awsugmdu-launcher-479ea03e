@@ -2,6 +2,30 @@ import { fetchAuthSession } from 'aws-amplify/auth';
 
 const API_ENDPOINT = import.meta.env.VITE_API_ENDPOINT;
 
+const REMEMBER_FOR = 60_000;
+const remembered = new Map<string, { until: number; answer: Promise<unknown> }>();
+
+/**
+ * Read a whole list. Asking again within a minute, or while the first request
+ * is still running, gets the same answer: the admin tabs share the members,
+ * sprints and meetups instead of each downloading them. Any change made
+ * through callApi forgets every list, so a refresh after saving is current.
+ */
+export async function readList<T>(path: string): Promise<T> {
+  // Organisers are sent more than members are, so nobody gets another's answer.
+  const session = await fetchAuthSession().catch(() => null);
+  const key = `${session?.tokens?.idToken?.payload.sub ?? 'visitor'} ${path}`;
+  let entry = remembered.get(key);
+  if (!entry || entry.until < Date.now()) {
+    const added = { until: Date.now() + REMEMBER_FOR, answer: callApi<unknown>(path) };
+    entry = added;
+    remembered.set(key, added);
+    added.answer.catch(() => { if (remembered.get(key) === added) remembered.delete(key); });
+  }
+  // A copy each, so no page can change what another one shows.
+  return structuredClone(await entry.answer) as T;
+}
+
 export async function callApi<T = any>(
   path: string,
   options: RequestInit = {}
@@ -24,14 +48,20 @@ export async function callApi<T = any>(
     }
 
     const url = `${API_ENDPOINT}${path}`;
+    const isRead = !options.method || options.method === 'GET';
+    // Before, so a list asked for from now on isn't answered from memory, and
+    // after, in case one was read while the change was being saved.
+    if (!isRead) remembered.clear();
     const response = await fetch(url, {
       ...options,
       headers: {
-        'Content-Type': 'application/json',
+        // Only with a body: on a plain read this header makes the browser ask
+        // the API for permission first, which doubles the wait.
+        ...(options.body && { 'Content-Type': 'application/json' }),
         ...(token && { Authorization: `Bearer ${token}` }),
         ...options.headers,
       },
-    });
+    }).finally(() => { if (!isRead) remembered.clear(); });
 
     if (!response.ok) {
       let errorMessage = `HTTP ${response.status}: ${response.statusText}`;

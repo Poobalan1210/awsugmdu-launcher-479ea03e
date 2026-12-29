@@ -1,4 +1,4 @@
-import { callApi } from './api';
+import { callApi, readList } from './api';
 
 export type CommunityRole = 'member' | 'volunteer' | 'organiser' | 'champ' | 'cloud_club_captain' | 'speaker' | 'mentor' | 'judge' | 'social_media' | 'admin';
 
@@ -26,7 +26,7 @@ export interface RoleResponse {
 
 // Get all role assignments
 export async function getAllUserRoles(): Promise<UserRoleAssignment[]> {
-  const response = await callApi<UserRolesResponse>('/users/roles');
+  const response = await readList<UserRolesResponse>('/users/roles');
   return response.roles || [];
 }
 

@@ -21,7 +21,8 @@ export interface AwardPointsData {
   points: number;
   reason: string;
   type: Exclude<PointActivityType, 'coupon' | 'builder_center'>;
-  awardedBy: string;
+  /** Made once per form, so a second click or a retry can't award twice. */
+  requestId: string;
 }
 
 export interface PointActivitiesResponse {

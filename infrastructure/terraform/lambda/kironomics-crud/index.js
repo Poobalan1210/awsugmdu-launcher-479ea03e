@@ -17,7 +17,7 @@ const {
   ScanCommand,
 } = require('@aws-sdk/lib-dynamodb');
 const crypto = require('crypto');
-const { withVerifiedAuth } = require('./verify-auth');
+const { withAccess } = require('./shared/access');
 
 const client = new DynamoDBClient({});
 const docClient = DynamoDBDocumentClient.from(client);
@@ -744,4 +744,4 @@ const handleRequest = async (event) => {
   }
 };
 
-exports.handler = withVerifiedAuth(handleRequest);
+exports.handler = withAccess('kironomics', handleRequest);

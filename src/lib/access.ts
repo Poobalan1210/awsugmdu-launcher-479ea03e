@@ -1,4 +1,4 @@
-import type { User } from '@/data/mockData';
+import type { User } from '@/lib/types';
 
 /**
  * What a member may open in the admin console.
@@ -14,12 +14,16 @@ export function getAccess(user: User | null | undefined) {
   const isSpeaker = has('speaker');
   const isJudge = has('judge');
   const isSocialTeam = has('social_media');
+  // Volunteers run events and review submissions, but can't give roles or set
+  // points, or see members' contact details. The API enforces the same.
+  const isVolunteer = has('volunteer');
 
   return {
     isAdmin,
     isSpeaker,
     isJudge,
     isSocialTeam,
-    canOpenAdmin: isAdmin || isSpeaker || isJudge || isSocialTeam,
+    isTeam: isAdmin || isVolunteer,
+    canOpenAdmin: isAdmin || isVolunteer || isSpeaker || isJudge || isSocialTeam,
   };
 }

@@ -13,7 +13,7 @@ import {
   Linkedin, Github, Twitter, GraduationCap, Info,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { User as UserType } from '@/data/mockData';
+import { User as UserType } from '@/lib/types';
 import { updateUserProfile, CreateUserProfileData } from '@/lib/userProfile';
 import { uploadFileToS3 } from '@/lib/s3Upload';
 import { useAuth } from '@/contexts/AuthContext';

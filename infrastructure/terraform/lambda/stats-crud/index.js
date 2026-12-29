@@ -1,6 +1,8 @@
 const { DynamoDBClient } = require('@aws-sdk/client-dynamodb');
 const { DynamoDBDocumentClient, ScanCommand, QueryCommand } = require('@aws-sdk/lib-dynamodb');
 
+const { withAccess } = require('./shared/access');
+
 const client = new DynamoDBClient({ region: process.env.AWS_REGION });
 const docClient = DynamoDBDocumentClient.from(client);
 
@@ -110,7 +112,7 @@ async function buildStats() {
   };
 }
 
-exports.handler = async (event) => {
+const handleRequest = async (event) => {
   // Handle CORS preflight
   if (event.httpMethod === 'OPTIONS') {
     return { statusCode: 200, headers: corsHeaders, body: '' };
@@ -152,3 +154,5 @@ exports.handler = async (event) => {
     };
   }
 };
+
+exports.handler = withAccess('stats', handleRequest);

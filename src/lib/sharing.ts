@@ -1,4 +1,4 @@
-import { Badge } from '@/data/mockData';
+import { Badge } from '@/lib/types';
 import { sprintPath } from '@/lib/sprintSlug';
 import { generateProfileSlug } from '@/lib/profileSlug';
 

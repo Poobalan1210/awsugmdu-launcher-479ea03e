@@ -1,3 +1,4 @@
+import * as React from 'react';
 import { useState } from 'react';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -8,38 +9,49 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, Di
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Loader2, Plus, Calendar, CheckCircle, XCircle, ExternalLink, Image as ImageIcon } from 'lucide-react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { getAWSEvents, createAWSEvent, deleteAWSEvent, getPendingEventSubmissions, reviewEventSubmission } from '@/lib/awsEvents';
+import { getAWSEvents, createAWSEvent, updateAWSEvent, deleteAWSEvent, getPendingEventSubmissions, reviewEventSubmission } from '@/lib/awsEvents';
 import { toast } from 'sonner';
 import { format, parseISO } from 'date-fns';
 import { useAuth } from '@/contexts/AuthContext';
 import { confirmAction } from '@/lib/confirm';
+import type { AWSEvent } from '@/lib/types';
+import { LoadFailed } from '@/components/common/LoadFailed';
 
-function CreateEventDialog({ onCreated }: { onCreated: () => void }) {
+const emptyEvent = { title: '', description: '', date: '', points: '100' };
+const eventForm = (event?: AWSEvent) => (event
+  ? { title: event.title, description: event.description || '', date: event.date, points: String(event.points ?? 0) }
+  : emptyEvent);
+
+/** Creates an event, or edits the one it is given. */
+function EventDialog({ event, onSaved }: { event?: AWSEvent; onSaved: () => void }) {
   const [open, setOpen] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [formData, setFormData] = useState({
-    title: '',
-    description: '',
-    date: '',
-    points: '100',
-  });
+  const [formData, setFormData] = useState(() => eventForm(event));
+
+  const handleOpenChange = (next: boolean) => {
+    // An edit always starts from the event as it is now.
+    if (next && event) setFormData(eventForm(event));
+    setOpen(next);
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setIsSubmitting(true);
     try {
-      await createAWSEvent({
-        title: formData.title,
+      const data = {
+        title: formData.title.trim(),
         description: formData.description,
         date: formData.date,
         points: parseInt(formData.points, 10) || 0,
-      });
-      toast.success('AWS Event created successfully!');
+      };
+      if (event) await updateAWSEvent(event.id, data);
+      else await createAWSEvent(data);
+      toast.success(event ? 'Event updated' : 'AWS Event created successfully!');
       setOpen(false);
-      setFormData({ title: '', description: '', date: '', points: '100' });
-      onCreated();
+      if (!event) setFormData(emptyEvent);
+      onSaved();
     } catch (error) {
-      toast.error('Failed to create AWS Event');
+      toast.error(error instanceof Error ? error.message : 'Failed to save the event');
       console.error(error);
     } finally {
       setIsSubmitting(false);
@@ -47,14 +59,20 @@ function CreateEventDialog({ onCreated }: { onCreated: () => void }) {
   };
 
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
+    <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogTrigger asChild>
-        <Button className="gap-2"><Plus className="h-4 w-4" /> Create AWS Event</Button>
+        {event
+          ? <Button variant="outline" size="sm" aria-label={`Edit ${event.title}`}>Edit</Button>
+          : <Button className="gap-2"><Plus className="h-4 w-4" /> Create AWS Event</Button>}
       </DialogTrigger>
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>Create Official AWS Event</DialogTitle>
-          <DialogDescription>Add a new official AWS event that participants can claim attendance for.</DialogDescription>
+          <DialogTitle>{event ? 'Edit AWS Event' : 'Create Official AWS Event'}</DialogTitle>
+          <DialogDescription>
+            {event
+              ? 'New points apply to proofs approved from now on. Points already given stay the same.'
+              : 'Add a new official AWS event that participants can claim attendance for.'}
+          </DialogDescription>
         </DialogHeader>
         <form onSubmit={handleSubmit} className="space-y-4">
           <div className="space-y-2">
@@ -99,7 +117,7 @@ function CreateEventDialog({ onCreated }: { onCreated: () => void }) {
           <div className="pt-4 flex justify-end">
             <Button type="submit" disabled={isSubmitting}>
               {isSubmitting ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : null}
-              Create Event
+              {event ? 'Save' : 'Create Event'}
             </Button>
           </div>
         </form>
@@ -112,48 +130,58 @@ export default function AWSEventsTab() {
   const { user } = useAuth();
   const queryClient = useQueryClient();
 
-  const { data: events, isLoading: loadingEvents } = useQuery({
+  const [reviewing, setReviewing] = useState<string | null>(null);
+
+  const { data: events, isLoading: loadingEvents, isError: eventsFailed, refetch: reloadEvents } = useQuery({
     queryKey: ['admin-aws-events'],
     queryFn: getAWSEvents,
   });
 
-  const { data: submissions, isLoading: loadingSubmissions } = useQuery({
+  const { data: submissions, isLoading: loadingSubmissions, isError: submissionsFailed, refetch: reloadSubmissions } = useQuery({
     queryKey: ['admin-aws-submissions'],
     queryFn: getPendingEventSubmissions,
   });
 
   const handleReview = async (submissionId: string, status: 'approved' | 'rejected') => {
+    setReviewing(submissionId);
     try {
       await reviewEventSubmission(submissionId, status, user?.name || 'Admin', user?.id || 'admin1');
       toast.success(`Submission ${status} successfully!`);
-      queryClient.invalidateQueries({ queryKey: ['admin-aws-submissions'] });
+      await queryClient.invalidateQueries({ queryKey: ['admin-aws-submissions'] });
     } catch (error) {
       toast.error(error instanceof Error ? error.message : 'Failed to review submission');
       console.error(error);
+    } finally {
+      setReviewing(null);
     }
   };
 
   const handleDeleteEvent = async (id: string) => {
-    if (!await confirmAction({ title: 'Delete this event?', description: 'Its submissions are kept.', confirmLabel: 'Delete', destructive: true })) return;
+    const waiting = (submissions ?? []).filter((s) => s.eventId === id).length;
+    if (waiting) {
+      toast.error(`${waiting} ${waiting === 1 ? 'proof is' : 'proofs are'} still waiting for this event. Review ${waiting === 1 ? 'it' : 'them'} first.`);
+      return;
+    }
+    if (!await confirmAction({ title: 'Delete this event?', description: "Members keep the points they earned. This can't be undone.", confirmLabel: 'Delete', destructive: true })) return;
     try {
       await deleteAWSEvent(id);
       toast.success('Event deleted');
       queryClient.invalidateQueries({ queryKey: ['admin-aws-events'] });
     } catch (error) {
-      toast.error('Failed to delete event');
+      toast.error(error instanceof Error ? error.message : 'Failed to delete event');
     }
   };
 
   return (
     <div className="space-y-6">
-      <div className="flex justify-between items-center">
+      <div className="flex flex-wrap justify-between items-center gap-4">
         <div>
           <h2 className="text-2xl font-bold tracking-tight">Official AWS Events</h2>
           <p className="text-muted-foreground">
             Manage official AWS events and review attendance proofs for points.
           </p>
         </div>
-        <CreateEventDialog onCreated={() => queryClient.invalidateQueries({ queryKey: ['admin-aws-events'] })} />
+        <EventDialog onSaved={() => queryClient.invalidateQueries({ queryKey: ['admin-aws-events'] })} />
       </div>
 
       <Tabs defaultValue="events" className="w-full">
@@ -178,10 +206,12 @@ export default function AWSEventsTab() {
             <CardContent>
               {loadingEvents ? (
                 <div className="flex justify-center p-8"><Loader2 className="h-8 w-8 animate-spin text-muted-foreground" /></div>
+              ) : eventsFailed && !events ? (
+                <LoadFailed what="The events" onRetry={() => reloadEvents()} />
               ) : events && events.length > 0 ? (
                 <div className="space-y-4">
                   {events.map((event) => (
-                    <div key={event.id} className="flex justify-between items-center p-4 border rounded-lg bg-card">
+                    <div key={event.id} className="flex flex-wrap justify-between items-center gap-3 p-4 border rounded-lg bg-card">
                       <div>
                         <h4 className="font-semibold text-lg">{event.title}</h4>
                         <div className="flex gap-4 text-sm text-muted-foreground mt-1">
@@ -189,9 +219,12 @@ export default function AWSEventsTab() {
                           <span className="text-primary font-medium">+{event.points} Points</span>
                         </div>
                       </div>
-                      <Button variant="destructive" size="sm" onClick={() => handleDeleteEvent(event.id)}>
-                        Delete
-                      </Button>
+                      <div className="flex gap-2">
+                        <EventDialog event={event} onSaved={() => queryClient.invalidateQueries({ queryKey: ['admin-aws-events'] })} />
+                        <Button variant="destructive" size="sm" aria-label={`Delete ${event.title}`} onClick={() => handleDeleteEvent(event.id)}>
+                          Delete
+                        </Button>
+                      </div>
                     </div>
                   ))}
                 </div>
@@ -213,11 +246,13 @@ export default function AWSEventsTab() {
             <CardContent>
               {loadingSubmissions ? (
                 <div className="flex justify-center p-8"><Loader2 className="h-8 w-8 animate-spin text-muted-foreground" /></div>
+              ) : submissionsFailed && !submissions ? (
+                <LoadFailed what="The proofs" onRetry={() => reloadSubmissions()} />
               ) : submissions && submissions.length > 0 ? (
                 <div className="space-y-6 max-h-[600px] overflow-y-auto pr-2">
                   {submissions.map((sub) => {
                     // Find the event title to display
-                    const eventTitle = events?.find(e => e.id === sub.eventId)?.title || 'Unknown Event';
+                    const eventTitle = events?.find(e => e.id === sub.eventId)?.title || (events ? 'Deleted event' : 'Event name not loaded');
                     
                     return (
                       <div key={sub.id} className="p-4 border rounded-lg bg-card flex flex-col md:flex-row gap-6">
@@ -236,6 +271,7 @@ export default function AWSEventsTab() {
                             <Button 
                               variant="outline" 
                               className="w-full text-green-600 hover:text-green-700 hover:bg-green-50"
+                              disabled={reviewing !== null}
                               onClick={() => handleReview(sub.id, 'approved')}
                             >
                               <CheckCircle className="h-4 w-4 mr-2" />
@@ -244,6 +280,7 @@ export default function AWSEventsTab() {
                             <Button 
                               variant="outline" 
                               className="w-full text-red-600 hover:text-red-700 hover:bg-red-50"
+                              disabled={reviewing !== null}
                               onClick={() => handleReview(sub.id, 'rejected')}
                             >
                               <XCircle className="h-4 w-4 mr-2" />

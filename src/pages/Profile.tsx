@@ -1821,8 +1821,8 @@ export default function Profile() {
                   </div>
                 ) : (
                   <div className="flex items-center justify-between">
-                    <span className="text-muted-foreground">Points Spent</span>
-                    <span className="font-semibold">{selectedOrderDetail.points}</span>
+                    <span className="text-muted-foreground">{selectedOrderDetail.refundedPoints ? 'Points returned' : 'Points Spent'}</span>
+                    <span className="font-semibold">{selectedOrderDetail.refundedPoints || selectedOrderDetail.points}</span>
                   </div>
                 )}
                 <div className="flex items-center justify-between">

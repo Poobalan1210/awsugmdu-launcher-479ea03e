@@ -171,11 +171,16 @@ async function sprintFor(event, sprint) {
 const respondWithSprint = async (statusCode, id, event, extra = {}) =>
   createResponse(statusCode, { sprint: await sprintFor(event, await readSprint(id)), ...extra });
 
+// Sprint dates are days in India. The last day counts until midnight there.
+const DAY_ONLY = /^\d{4}-\d{2}-\d{2}$/;
+const startOf = (date) => new Date(DAY_ONLY.test(date) ? `${date}T00:00:00+05:30` : date);
+const endOf = (date) => new Date(DAY_ONLY.test(date) ? `${date}T23:59:59.999+05:30` : date);
+
 /** Save the status its dates give a sprint, when that has changed. */
 async function refreshStatus(sprint) {
   const now = new Date();
-  const startDate = new Date(sprint.startDate);
-  const endDate = new Date(sprint.endDate);
+  const startDate = startOf(sprint.startDate);
+  const endDate = endOf(sprint.endDate);
   let status = sprint.status;
   if (now < startDate) status = 'upcoming';
   else if (now >= startDate && now <= endDate) status = 'active';
@@ -264,8 +269,8 @@ async function createSprint(event) {
   const id = `sprint-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
   
   const now = new Date().toISOString();
-  const startDateObj = new Date(startDate);
-  const endDateObj = new Date(endDate);
+  const startDateObj = startOf(startDate);
+  const endDateObj = endOf(endDate);
   const currentDate = new Date();
   
   // Determine initial status based on dates
@@ -315,6 +320,12 @@ async function updateSprint(id, event) {
   if (!existing.Item) {
     return createResponse(404, { error: 'Sprint not found' });
   }
+
+  const startDate = body.startDate ?? existing.Item.startDate;
+  const endDate = body.endDate ?? existing.Item.endDate;
+  if ((body.startDate !== undefined || body.endDate !== undefined) && !(new Date(endDate) > new Date(startDate))) {
+    return createResponse(400, { error: 'End date must be after start date' });
+  }
   
   // Build update expression
   const updateExpressions = [];
@@ -348,7 +359,9 @@ async function updateSprint(id, event) {
     ExpressionAttributeNames: expressionAttributeNames,
     ExpressionAttributeValues: expressionAttributeValues
   }));
-  
+
+  // New dates can mean it has started or ended.
+  await refreshStatus({ ...existing.Item, ...body, id, startDate, endDate, status: body.status ?? existing.Item.status });
   return respondWithSprint(200, id, event);
 }
 

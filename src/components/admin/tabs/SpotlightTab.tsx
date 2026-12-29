@@ -1,4 +1,5 @@
 import type { User as UserType } from '@/lib/types';
+import * as React from 'react';
 import { useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Card, CardContent } from '@/components/ui/card';
@@ -14,6 +15,7 @@ import { reviewSpotlight, deleteSpotlight } from '@/lib/spotlight';
 import { SpotlightSubmission } from '@/lib/types';
 import { toast } from 'sonner';
 import { confirmAction } from '@/lib/confirm';
+import { LoadFailed } from '@/components/common/LoadFailed';
 
 const spotlightTypeConfig: Record<string, { label: string; icon: typeof Code2; color: string }> = {
   project: { label: 'Project', icon: Code2, color: 'text-violet-400' },
@@ -22,12 +24,53 @@ const spotlightTypeConfig: Record<string, { label: string; icon: typeof Code2; c
   other: { label: 'Other', icon: Sparkles, color: 'text-amber-400' },
 };
 
+/** For an approved entry: change what it earned. */
+function PointsCorrection({ submission, onSaved }: { submission: SpotlightSubmission; onSaved: () => void }) {
+  const [value, setValue] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  if (value === null) {
+    return (
+      <Button variant="ghost" size="sm" className="h-7 text-[10px]" onClick={() => setValue(String(submission.points || 0))}>
+        <Star className="h-3 w-3 mr-1" /> Change points
+      </Button>
+    );
+  }
+  const save = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    try {
+      await reviewSpotlight(submission.id, { status: 'approved', points: Number(value), reviewedBy: '' });
+      toast.success(`${submission.userName} now has ${Number(value)} points for this entry`);
+      setValue(null);
+      onSaved();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Failed to change the points');
+    } finally {
+      setSaving(false);
+    }
+  };
+  return (
+    <form onSubmit={save} className="flex items-center gap-2">
+      <Input
+        type="number" min={0} max={1000} step={1} required autoFocus
+        aria-label={`Points for ${submission.title}`}
+        value={value}
+        onChange={(e) => setValue(e.target.value)}
+        className="h-8 w-24 text-xs font-bold"
+      />
+      <Button type="submit" size="sm" className="h-8 text-xs" disabled={saving}>Save</Button>
+      <Button type="button" variant="ghost" size="sm" className="h-8 text-xs" onClick={() => setValue(null)}>Cancel</Button>
+    </form>
+  );
+}
+
 export function SpotlightManagementTab({
   spotlightSubmissions,
   pendingSpotlights,
   approvedSpotlights,
   rejectedSpotlights,
   loading,
+  failed,
   onRefresh,
   authUser,
   canDelete,
@@ -37,20 +80,26 @@ export function SpotlightManagementTab({
   approvedSpotlights: SpotlightSubmission[];
   rejectedSpotlights: SpotlightSubmission[];
   loading: boolean;
+  failed: boolean;
   onRefresh: () => void;
   authUser: UserType | null;
-  /** Organisers. Volunteers can review but not remove. */
+  /** Organisers. Volunteers can review but not remove or change points. */
   canDelete: boolean;
 }) {
-  const [reviewPoints, setReviewPoints] = useState<Record<string, number>>({});
+  const [reviewPoints, setReviewPoints] = useState<Record<string, string>>({});
   const [reviewNotes, setReviewNotes] = useState<Record<string, string>>({});
   const [showNotes, setShowNotes] = useState<Record<string, boolean>>({});
   const [actionLoading, setActionLoading] = useState<string | null>(null);
 
   const handleReview = async (id: string, status: 'approved' | 'rejected') => {
+    const typed = (reviewPoints[id] ?? '').trim();
+    if (status === 'approved' && !/^\d+$/.test(typed)) {
+      toast.error('Enter the points to award first. Use 0 to give none.');
+      return;
+    }
     setActionLoading(id);
     try {
-      const pts = status === 'approved' ? (reviewPoints[id] || 0) : 0;
+      const pts = status === 'approved' ? Number(typed) : 0;
       await reviewSpotlight(id, {
         status,
         points: pts,
@@ -166,8 +215,10 @@ export function SpotlightManagementTab({
                     <div className="relative flex-1 max-w-[140px]">
                       <Input
                         type="number"
-                        value={reviewPoints[sub.id] || 0}
-                        onChange={(e) => setReviewPoints({ ...reviewPoints, [sub.id]: Number(e.target.value) })}
+                        aria-label={`Points for ${sub.title}`}
+                        placeholder="Points"
+                        value={reviewPoints[sub.id] ?? ''}
+                        onChange={(e) => setReviewPoints({ ...reviewPoints, [sub.id]: e.target.value })}
                         className="h-8 text-xs pl-7 font-bold"
                         min={0}
                         max={1000}
@@ -223,7 +274,8 @@ export function SpotlightManagementTab({
 
               {/* Delete button for reviewed submissions */}
               {canDelete && sub.status !== 'pending' && (
-                <div className="pt-2">
+                <div className="flex flex-wrap items-center gap-2 pt-2">
+                  {sub.status === 'approved' && <PointsCorrection submission={sub} onSaved={onRefresh} />}
                   <Button variant="ghost" size="sm" className="h-7 text-[10px] text-destructive hover:text-destructive" onClick={() => handleDelete(sub.id)}>
                     <Trash2 className="h-3 w-3 mr-1" /> Remove
                   </Button>
@@ -244,6 +296,8 @@ export function SpotlightManagementTab({
       </div>
     );
   }
+
+  if (failed && spotlightSubmissions.length === 0) return <LoadFailed what="The spotlight submissions" onRetry={onRefresh} />;
 
   return (
     <div className="space-y-8">

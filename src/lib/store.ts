@@ -56,6 +56,8 @@ export interface Order {
   /** Anything the member asked the organisers to know, such as a T-shirt size. */
   customerNotes?: string;
   adminNotes?: string;
+  /** On a cancelled order: the points the member got back. */
+  refundedPoints?: number;
   /** Set on a Kiro University prize claimed with this coupon: the member paid no points. */
   prizeCode?: string;
   createdAt: string;

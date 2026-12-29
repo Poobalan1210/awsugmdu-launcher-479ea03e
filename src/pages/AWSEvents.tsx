@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import { Header } from '@/components/layout/Header';
 import { Footer } from '@/components/layout/Footer';
+import { LoadFailed } from '@/components/common/LoadFailed';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -141,7 +142,7 @@ export default function AWSEvents() {
   const queryClient = useQueryClient();
 
   // Fetch AWS Events
-  const { data: events, isLoading: loadingEvents } = useQuery({
+  const { data: events, isLoading: loadingEvents, isError: eventsFailed, refetch: reloadEvents } = useQuery({
     queryKey: ['aws-events'],
     queryFn: getAWSEvents,
   });
@@ -184,6 +185,8 @@ export default function AWSEvents() {
           <div className="flex justify-center items-center py-20">
             <Loader2 className="h-8 w-8 animate-spin text-primary" />
           </div>
+        ) : eventsFailed && !events ? (
+          <LoadFailed what="The AWS events" onRetry={() => reloadEvents()} />
         ) : events && events.length > 0 ? (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
             {events.map((event) => {

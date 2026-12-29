@@ -16,9 +16,9 @@ import { Plus, Calendar, Users, CheckCircle, XCircle, Clock, ExternalLink, Award
 import { format, parseISO } from 'date-fns';
 import { toast } from 'sonner';
 import { 
-  Sprint, Submission, SubmissionField, User as UserType,
+  Session, Sprint, Submission, SubmissionField, User as UserType,
 } from '@/lib/types';
-import { getSprints, createSprint, updateSprint, deleteSprint, addSession, reviewSubmission, CreateSessionData } from '@/lib/sprints';
+import { getSprints, createSprint, updateSprint, deleteSprint, addSession, updateSession, deleteSession, reviewSubmission, CreateSessionData } from '@/lib/sprints';
 import { uploadFileToS3 } from '@/lib/s3Upload';
 import { SessionPerson, SessionPeopleManager } from '@/components/admin/shared/AdminShared';
 import { SubmissionFormBuilder } from '@/components/shared/SubmissionFormBuilder';
@@ -389,9 +389,17 @@ function ViewParticipantsDialog({ sprint }: { sprint: Sprint }) {
   );
 }
 
+/** The first and last day of a month, as the API stores them. */
+function monthDates(month: string, year: string) {
+  const start = `${year}-${month.padStart(2, '0')}`;
+  const lastDay = new Date(Number(year), Number(month), 0).getDate();
+  return { startDate: `${start}-01`, endDate: `${start}-${lastDay}` };
+}
+
 function SprintFormContent({ formData, setFormData, submissionFields, setSubmissionFields }: any) {
   const currentYear = new Date().getFullYear();
-  const years = [currentYear - 1, currentYear, currentYear + 1];
+  // An older sprint's own year stays in the list.
+  const years = [...new Set([Number(formData.year) || currentYear, currentYear - 1, currentYear, currentYear + 1])].sort();
   const months = [
     { value: '1', label: 'January' }, { value: '2', label: 'February' }, { value: '3', label: 'March' },
     { value: '4', label: 'April' }, { value: '5', label: 'May' }, { value: '6', label: 'June' },
@@ -404,7 +412,7 @@ function SprintFormContent({ formData, setFormData, submissionFields, setSubmiss
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         <div className="space-y-2">
           <Label>Sprint Title *</Label>
-          <Input value={formData.title} onChange={e => setFormData({ ...formData, title: e.target.value })} placeholder="e.g., April Builders Skill Sprint" />
+          <Input required value={formData.title} onChange={e => setFormData({ ...formData, title: e.target.value })} placeholder="e.g., April Builders Skill Sprint" />
         </div>
         <div className="grid grid-cols-2 gap-2">
           <div className="space-y-2">
@@ -424,8 +432,8 @@ function SprintFormContent({ formData, setFormData, submissionFields, setSubmiss
         </div>
       </div>
       <div className="space-y-2">
-        <Label>Description</Label>
-        <Textarea value={formData.description} onChange={e => setFormData({ ...formData, description: e.target.value })} placeholder="Describe the sprint goals..." />
+        <Label>Description *</Label>
+        <Textarea required value={formData.description} onChange={e => setFormData({ ...formData, description: e.target.value })} placeholder="Describe the sprint goals..." />
       </div>
       <div className="space-y-2">
         <Label>Starter Code Repo URL</Label>
@@ -450,16 +458,18 @@ function CreateSprintDialog({ onSuccess }: { onSuccess?: () => void }) {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!formData.month || !formData.year) {
+      toast.error('Choose the month and year');
+      return;
+    }
     setLoading(true);
     try {
-      const startDate = `${formData.year}-${formData.month.padStart(2, '0')}-01`;
-      const lastDay = new Date(Number(formData.year), Number(formData.month), 0).getDate();
-      const endDate = `${formData.year}-${formData.month.padStart(2, '0')}-${lastDay}`;
-      await createSprint({ ...formData, startDate, endDate, submissionFormConfig: submissionFields });
+      const { month, year, ...details } = formData;
+      await createSprint({ ...details, ...monthDates(month, year), submissionFormConfig: submissionFields });
       toast.success('Sprint created!');
       setOpen(false);
       onSuccess?.();
-    } catch (e) { toast.error('Failed to create sprint'); }
+    } catch (e) { toast.error(e instanceof Error ? e.message : 'Failed to create sprint'); }
     finally { setLoading(false); }
   };
 
@@ -481,18 +491,23 @@ function EditSprintDialog({ sprint, onSuccess }: { sprint: Sprint; onSuccess?: (
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const sprintDate = sprint.startDate ? new Date(sprint.startDate) : new Date();
-  const [formData, setFormData] = useState({ title: sprint.title, description: sprint.description, month: String(sprintDate.getUTCMonth() + 1), year: String(sprintDate.getUTCFullYear()), githubRepo: sprint.githubRepo || '' });
+  const savedMonth = String(sprintDate.getUTCMonth() + 1);
+  const savedYear = String(sprintDate.getUTCFullYear());
+  const [formData, setFormData] = useState({ title: sprint.title, description: sprint.description, month: savedMonth, year: savedYear, githubRepo: sprint.githubRepo || '' });
   const [submissionFields, setSubmissionFields] = useState<SubmissionField[]>(sprint.submissionFormConfig || []);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoading(true);
     try {
-      await updateSprint(sprint.id, { ...formData, submissionFormConfig: submissionFields });
+      const { month, year, ...details } = formData;
+      // Dates only when the month was changed, so others are left as they are.
+      const moved = month !== savedMonth || year !== savedYear;
+      await updateSprint(sprint.id, { ...details, ...(moved ? monthDates(month, year) : {}), submissionFormConfig: submissionFields });
       toast.success('Sprint updated!');
       setOpen(false);
       onSuccess?.();
-    } catch (e) { toast.error('Failed to update sprint'); }
+    } catch (e) { toast.error(e instanceof Error ? e.message : 'Failed to update sprint'); }
     finally { setLoading(false); }
   };
 
@@ -510,20 +525,45 @@ function EditSprintDialog({ sprint, onSuccess }: { sprint: Sprint; onSuccess?: (
   );
 }
 
-function AddSessionDialog({ sprint, onSuccess, allUsers }: { sprint: Sprint; onSuccess?: () => void; allUsers: UserType[] }) {
+const emptySession = { title: '', date: '', time: '', duration: '90', description: '', meetingLink: '', meetupUrl: '', posterImage: '' };
+type SessionPeople = { hosts?: SessionPerson[]; speakers?: SessionPerson[]; volunteers?: SessionPerson[] };
+
+function sessionForm(session?: Session) {
+  if (!session) return emptySession;
+  return {
+    title: session.title || '', date: session.date || '', time: session.time || '',
+    duration: String(parseInt(session.duration || '', 10) || 90),
+    description: session.description || '', meetingLink: session.meetingLink || '',
+    meetupUrl: session.meetupUrl || '', posterImage: session.posterImage || '',
+  };
+}
+
+function sessionPeople(session?: Session): SessionPeople {
+  // Older sessions name one speaker instead of a list.
+  const speakers = session?.speakers?.length ? session.speakers : session?.speaker ? [{
+    userId: session.speakerId, name: session.speaker, photo: session.speakerPhoto,
+    designation: session.speakerDesignation, company: session.speakerCompany, linkedIn: session.speakerLinkedIn,
+  }] : [];
+  return { hosts: session?.hosts || [], speakers, volunteers: session?.volunteers || [] };
+}
+
+/** Adds a session, or edits the one it is given. */
+function SessionDialog({ sprint, session, onSuccess, allUsers }: { sprint: Sprint; session?: Session; onSuccess?: () => void; allUsers: UserType[] }) {
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [uploadingImage, setUploadingImage] = useState(false);
   const fileInputRef = React.useRef<HTMLInputElement>(null);
-  const [formData, setFormData] = useState({
-    title: '', date: '', time: '', duration: '90',
-    description: '', meetingLink: '', meetupUrl: '', posterImage: ''
-  });
-  const [peopleData, setPeopleData] = useState<{
-    hosts?: SessionPerson[];
-    speakers?: SessionPerson[];
-    volunteers?: SessionPerson[];
-  }>({ hosts: [], speakers: [], volunteers: [] });
+  const [formData, setFormData] = useState(() => sessionForm(session));
+  const [peopleData, setPeopleData] = useState<SessionPeople>(() => sessionPeople(session));
+
+  const handleOpenChange = (next: boolean) => {
+    // An edit always starts from the session as it is now.
+    if (next && session) {
+      setFormData(sessionForm(session));
+      setPeopleData(sessionPeople(session));
+    }
+    setOpen(next);
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -531,7 +571,7 @@ function AddSessionDialog({ sprint, onSuccess, allUsers }: { sprint: Sprint; onS
       toast.error('Please add at least one speaker for this session');
       return;
     }
-    if (!formData.posterImage) {
+    if (!session && !formData.posterImage) {
       toast.error('Please add a poster image for this session');
       return;
     }
@@ -553,32 +593,42 @@ function AddSessionDialog({ sprint, onSuccess, allUsers }: { sprint: Sprint; onS
         time: formData.time,
         duration: `${formData.duration} minutes`,
         description: formData.description,
-        meetingLink: formData.meetingLink || undefined,
-        meetupUrl: formData.meetupUrl || undefined,
-        posterImage: formData.posterImage || undefined
+        // Sent empty when editing, so a link can be taken off.
+        meetingLink: formData.meetingLink || (session ? '' : undefined),
+        meetupUrl: formData.meetupUrl || (session ? '' : undefined),
+        posterImage: formData.posterImage || (session ? '' : undefined)
       };
-      await addSession(sprint.id, sessionData);
-      toast.success('Session added successfully!');
-      setFormData({ title: '', date: '', time: '', duration: '90', description: '', meetingLink: '', meetupUrl: '', posterImage: '' });
-      setPeopleData({ hosts: [], speakers: [], volunteers: [] });
+      if (session) {
+        await updateSession(sprint.id, session.id, sessionData);
+        toast.success('Session updated');
+      } else {
+        await addSession(sprint.id, sessionData);
+        toast.success('Session added successfully!');
+        setFormData(emptySession);
+        setPeopleData(sessionPeople());
+      }
       setOpen(false);
       onSuccess?.();
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : 'Failed to add session');
+      toast.error(error instanceof Error ? error.message : 'Failed to save the session');
     } finally { setLoading(false); }
   };
 
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
+    <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogTrigger asChild>
-        <Button variant="outline" size="sm" className="gap-1">
-          <Video className="h-4 w-4" /> Add Session
-        </Button>
+        {session ? (
+          <Button type="button" variant="ghost" size="sm" aria-label={`Edit ${session.title}`}><Edit className="h-4 w-4" /></Button>
+        ) : (
+          <Button type="button" variant="outline" size="sm" className="gap-1">
+            <Video className="h-4 w-4" /> Add Session
+          </Button>
+        )}
       </DialogTrigger>
       <DialogContent className="max-w-3xl max-h-[90vh] overflow-y-auto">
         <DialogHeader>
-          <DialogTitle>Add Session to {sprint.title}</DialogTitle>
-          <DialogDescription>Create a new session for this sprint.</DialogDescription>
+          <DialogTitle>{session ? `Edit ${session.title}` : `Add Session to ${sprint.title}`}</DialogTitle>
+          <DialogDescription>{session ? `A session in ${sprint.title}. People who signed up stay signed up.` : 'Create a new session for this sprint.'}</DialogDescription>
         </DialogHeader>
         <form onSubmit={handleSubmit} className="space-y-6">
           <div className="space-y-4">
@@ -612,9 +662,9 @@ function AddSessionDialog({ sprint, onSuccess, allUsers }: { sprint: Sprint; onS
               <Textarea rows={4} value={formData.description} onChange={(e) => setFormData({ ...formData, description: e.target.value })} placeholder="Objectives..." required />
             </div>
             <div className="space-y-2">
-              <Label>Poster Image *</Label>
+              <Label>Poster Image{session ? '' : ' *'}</Label>
               <div className="flex gap-2">
-                <Input value={formData.posterImage} onChange={(e) => setFormData({ ...formData, posterImage: e.target.value })} placeholder="URL or upload" required />
+                <Input value={formData.posterImage} onChange={(e) => setFormData({ ...formData, posterImage: e.target.value })} placeholder="URL or upload" required={!session} />
                 <input ref={fileInputRef} type="file" accept="image/*" className="hidden" onChange={async (e) => {
                   const file = e.target.files?.[0];
                   if (!file) return;
@@ -636,7 +686,7 @@ function AddSessionDialog({ sprint, onSuccess, allUsers }: { sprint: Sprint; onS
             <SessionPeopleManager sessionData={peopleData} onUpdate={setPeopleData} allUsers={allUsers} />
           </div>
           <div className="flex gap-2 pt-4 border-t">
-            <Button type="submit" className="flex-1" disabled={loading || uploadingImage}>Create Session</Button>
+            <Button type="submit" className="flex-1" disabled={loading || uploadingImage}>{session ? 'Save' : 'Create Session'}</Button>
             <Button type="button" variant="outline" onClick={() => setOpen(false)}>Cancel</Button>
           </div>
         </form>
@@ -692,6 +742,15 @@ export default function SprintsTab({ canManage, canReview, allUsers, authUser, o
     } catch (e) {
       toast.error(e instanceof Error ? e.message : 'Failed to review submission');
     }
+  };
+
+  const handleDeleteSession = async (sprintId: string, session: Session) => {
+    if (!await confirmAction({ title: `Delete "${session.title}"?`, description: "Its sign-ups are deleted too. This can't be undone.", confirmLabel: 'Delete', destructive: true })) return;
+    try {
+      await deleteSession(sprintId, session.id);
+      toast.success('Session deleted');
+      fetchSprints(true);
+    } catch (e) { toast.error(e instanceof Error ? e.message : 'Failed to delete the session'); }
   };
 
   const handleDeleteSprint = async (id: string, title: string) => {
@@ -764,7 +823,7 @@ export default function SprintsTab({ canManage, canReview, allUsers, authUser, o
                     </div>
                   </div>
                   <div className="flex flex-wrap gap-2">
-                    {canReview && <AddSessionDialog sprint={sprint} allUsers={allUsers} onSuccess={() => fetchSprints(true)} />}
+                    {canReview && <SessionDialog sprint={sprint} allUsers={allUsers} onSuccess={() => fetchSprints(true)} />}
                     <ViewParticipantsDialog sprint={sprint} />
                     {canManage && (<>
                     <EditSprintDialog sprint={sprint} onSuccess={() => fetchSprints(true)} />
@@ -772,6 +831,23 @@ export default function SprintsTab({ canManage, canReview, allUsers, authUser, o
                     </>)}
                   </div>
                 </div>
+
+                {canReview && (sprint.sessions || []).length > 0 && (
+                  <ul aria-label={`Sessions in ${sprint.title}`} className="mb-4 divide-y rounded-lg border">
+                    {sprint.sessions.map(session => (
+                      <li key={session.id} className="flex items-center justify-between gap-3 px-3 py-2">
+                        <div className="min-w-0">
+                          <p className="truncate text-sm font-medium">{session.title}</p>
+                          <p className="text-xs text-muted-foreground">{[session.date, session.time].filter(Boolean).join(' at ')}</p>
+                        </div>
+                        <div className="flex shrink-0">
+                          <SessionDialog sprint={sprint} session={session} allUsers={allUsers} onSuccess={() => fetchSprints(true)} />
+                          <Button type="button" variant="ghost" size="sm" className="text-destructive hover:text-destructive" aria-label={`Delete ${session.title}`} onClick={() => handleDeleteSession(sprint.id, session)}><Trash2 className="h-4 w-4" /></Button>
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                )}
 
                 <Collapsible>
                   <CollapsibleTrigger asChild>

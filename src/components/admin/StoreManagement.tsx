@@ -10,6 +10,8 @@ import { Badge } from '@/components/ui/badge';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Plus, Edit, Trash2, Loader2, Upload, ChevronDown, ChevronUp, Truck, MapPin, Gift } from 'lucide-react';
 import { toast } from 'sonner';
+import { useQueryClient } from '@tanstack/react-query';
+import { LoadFailed } from '@/components/common/LoadFailed';
 import { getStoreItems, createStoreItem, updateStoreItem, deleteStoreItem, getOrders, assignCodeToOrder, updateOrderStatus, fulfillmentOf, SHIPPING_WINDOW, type FulfillmentMethod, type StoreItem, type Order } from '@/lib/store';
 import { uploadFileToS3 } from '@/lib/s3Upload';
 import { getMembers } from '@/lib/userProfile';
@@ -88,6 +90,9 @@ function OrderDelivery({ order }: { order: Order }) {
 }
 
 export default function StoreManagement() {
+  const queryClient = useQueryClient();
+  const [ordersFailed, setOrdersFailed] = useState(false);
+  const [cancelling, setCancelling] = useState<string | null>(null);
   const [items, setItems] = useState<StoreItem[]>([]);
   const [orders, setOrders] = useState<Order[]>([]);
   const [userDetails, setUserDetails] = useState<Record<string, { name: string; email: string }>>({});
@@ -136,12 +141,14 @@ export default function StoreManagement() {
       ]);
       if (itemsResult.status === 'fulfilled') setItems(itemsResult.value);
       else toast.error('Failed to load store items');
+      setOrdersFailed(ordersResult.status === 'rejected');
       if (ordersResult.status === 'rejected') {
         toast.error(ordersResult.reason instanceof Error ? ordersResult.reason.message : 'Failed to load orders');
         return;
       }
       const ordersData = ordersResult.value;
       setOrders(ordersData);
+      queryClient.setQueryData(['admin-store-orders'], ordersData); // the count on the Store tab
       
       // Fetch user details for all orders
       const uniqueUserIds = [...new Set(ordersData.map(o => o.userId))];
@@ -352,6 +359,29 @@ export default function StoreManagement() {
     }
   };
 
+  const handleCancelOrder = async (order: Order) => {
+    const who = userDetails[order.userId]?.name || 'The member';
+    const points = order.prizeCode ? 'It is a prize, so no points are returned and its coupon stays used.' : `${who} gets ${order.points} points back.`;
+    const stock = order.itemType === 'physical' ? ' The item goes back into stock.' : '';
+    if (!await confirmAction({
+      title: `Cancel this ${order.itemName.trim()} order?`,
+      description: `${points}${stock} No email is sent, and this can't be undone.`,
+      confirmLabel: 'Cancel order',
+      cancelLabel: 'Keep order',
+      destructive: true,
+    })) return;
+    setCancelling(order.id);
+    try {
+      const { refundedPoints } = await updateOrderStatus(order.id, 'cancelled');
+      toast.success(refundedPoints ? `Order cancelled, ${refundedPoints} points returned` : 'Order cancelled');
+      loadData();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Failed to cancel the order');
+    } finally {
+      setCancelling(null);
+    }
+  };
+
   const allPendingOrders = orders.filter(o => o.status === 'pending' || o.status === 'processing');
   const pendingToShip = allPendingOrders.filter(o => fulfillmentOf(o) === 'ship').length;
   const pendingToCollect = allPendingOrders.filter(o => fulfillmentOf(o) === 'pickup').length;
@@ -487,6 +517,8 @@ export default function StoreManagement() {
             <div className="flex justify-center py-8">
               <Loader2 className="h-8 w-8 animate-spin" />
             </div>
+          ) : ordersFailed && orders.length === 0 ? (
+            <LoadFailed what="The orders" onRetry={loadData} />
           ) : pendingOrders.length === 0 ? (
             <Card>
               <CardContent className="py-8 text-center text-muted-foreground">
@@ -549,6 +581,15 @@ export default function StoreManagement() {
                           <OrderDelivery order={order} />
                           <Button className="w-full mt-2" onClick={(e) => { e.stopPropagation(); handleViewOrder(order); }}>
                             Process Order
+                          </Button>
+                          <Button
+                            variant="outline"
+                            className="w-full text-destructive hover:text-destructive"
+                            disabled={cancelling === order.id}
+                            onClick={() => handleCancelOrder(order)}
+                          >
+                            {cancelling === order.id && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                            Cancel order
                           </Button>
                         </div>
                       </CardContent>

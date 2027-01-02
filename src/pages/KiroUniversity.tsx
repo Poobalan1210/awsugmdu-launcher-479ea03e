@@ -155,7 +155,7 @@ function OfficialWinnerCap() {
 /** The prizes, by final leaderboard rank. */
 function PrizeTiers() {
   return (
-    <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
+    <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
       {PRIZE_TIERS.map((tier, i) => {
         const winners = tier.upTo - tier.from + 1;
         return (
@@ -338,7 +338,7 @@ function HowItWorks({ onJoin, canJoin }: { onJoin: () => void; canJoin: boolean 
 
   return (
     <div className="space-y-5">
-      <div className="grid gap-4 md:grid-cols-3">
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
         {steps.map((s, i) => {
           const Icon = s.icon;
           return (
@@ -1375,7 +1375,7 @@ export default function KiroUniversity() {
                 {/* Side by side on wide screens. They answer different questions,
                     "what earns credits" and "what makes the entry count", and
                     together they are the member's whole to-do list. */}
-                <div className="grid gap-6 lg:grid-cols-2 lg:items-start">
+                <div className="grid grid-cols-1 gap-6 lg:grid-cols-2 lg:items-start">
                   {lessonsCard}
                   <SubmissionRequirements
                     key={checklistKey ?? 'anonymous'}

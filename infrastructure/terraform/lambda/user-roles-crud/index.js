@@ -3,6 +3,7 @@ const { DynamoDBDocumentClient, GetCommand, UpdateCommand } = require('@aws-sdk/
 const { withAccess } = require('./shared/access');
 const { callerId, callerIsAdmin } = require('./shared/verify-auth');
 const { scanAll } = require('./shared/db');
+const { safeMessage } = require('./shared/errors');
 
 const client = new DynamoDBClient({ region: process.env.AWS_REGION });
 const docClient = DynamoDBDocumentClient.from(client);
@@ -74,7 +75,7 @@ const handleRequest = async (event) => {
     console.error('Error:', error);
     return createResponse(500, { 
       error: 'Internal server error',
-      message: error.message 
+      message: safeMessage(error) 
     });
   }
 };

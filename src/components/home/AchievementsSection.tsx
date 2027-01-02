@@ -39,7 +39,7 @@ export function AchievementsSection() {
 
       {/* Award highlights */}
       <motion.div
-        className="grid gap-4 sm:grid-cols-2"
+        className="grid grid-cols-1 gap-4 sm:grid-cols-2"
         variants={containerVariants}
         initial="hidden"
         whileInView="visible"

@@ -5,6 +5,7 @@ import { format, parseISO } from 'date-fns';
 import { toast } from 'sonner';
 import { Trophy, Users, Calendar, Clock, ChevronLeft, Rocket, Send, BookOpen, ExternalLink, Copy, Crown, Mail, UserPlus, LogOut, Loader2, CheckCircle, XCircle, Lightbulb, Gift, ScrollText, Link2, Info, Search, User, X, MessageCircle, Download, KeyRound } from 'lucide-react';
 
+import { LinkedText } from '@/components/common/LinkedText';
 import { Header } from '@/components/layout/Header';
 import { Footer } from '@/components/layout/Footer';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -153,7 +154,7 @@ function HackathonListView() {
                     )}
                   </CardHeader>
                   <CardContent className="space-y-3">
-                    <p className="text-sm text-muted-foreground line-clamp-2">{hackathon.description}</p>
+                    <p className="text-sm text-muted-foreground line-clamp-2 [overflow-wrap:anywhere]">{hackathon.description}</p>
                     <div className="flex flex-wrap gap-4 text-xs text-muted-foreground">
                       <span className="inline-flex items-center gap-1">
                         <Calendar className="h-3 w-3" />{fmt(hackathon.startDate)} – {fmt(hackathon.endDate)}
@@ -2043,9 +2044,9 @@ function HackathonDetailView({ hackathonId }: { hackathonId: string }) {
   const inviteTeamId = searchParams.get('team');
   // ?tab= opens a tab directly, e.g. ?tab=teams or ?tab=submit from email links.
   const requestedTab = searchParams.get('tab');
-  const initialTab = requestedTab && ['overview', 'teams', 'resources', 'submit'].includes(requestedTab)
+  const [tab, setTab] = useState(requestedTab && ['overview', 'teams', 'resources', 'submit'].includes(requestedTab)
     ? requestedTab
-    : 'overview';
+    : 'overview');
 
   const load = useCallback(async () => {
     try {
@@ -2130,6 +2131,8 @@ function HackathonDetailView({ hackathonId }: { hackathonId: string }) {
       });
       toast.success(result.alreadyRegistered ? 'You are already registered' : 'You are in');
       await load();
+      // A team is the next step, so show it while teams can still be formed.
+      if (hackathon && isRegistrationOpen(hackathon)) setTab((open) => (open === 'overview' ? 'teams' : open));
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to register');
     } finally {
@@ -2162,6 +2165,9 @@ function HackathonDetailView({ hackathonId }: { hackathonId: string }) {
 
   const teamsOpen = isRegistrationOpen(hackathon);
   const hasEnded = hackathon.status === 'completed' || hackathon.status === 'judging';
+  const closedText = hasEnded
+    ? 'This hackathon is no longer taking registrations.'
+    : `Registration closed on ${fmt(hackathon.registrationDeadline || hackathon.startDate)}.`;
   const individualMentor = user ? hackathon.individualMentors?.[user.id] : undefined;
   const solo = isSoloHackathon(hackathon);
   const soloKitPerks = hackathon.kit
@@ -2252,7 +2258,7 @@ function HackathonDetailView({ hackathonId }: { hackathonId: string }) {
                   )}
                 </div>
                 {hackathon.theme && <p className="text-primary/80">{hackathon.theme}</p>}
-                <p className="text-muted-foreground max-w-3xl">{hackathon.description}</p>
+                <LinkedText text={hackathon.description} className="text-muted-foreground max-w-3xl" />
                 {solo && (
                   <div className="flex items-start gap-2 rounded-lg border border-primary/30 bg-primary/5 p-3 max-w-3xl">
                     <User className="h-4 w-4 text-primary mt-0.5 shrink-0" />
@@ -2277,7 +2283,11 @@ function HackathonDetailView({ hackathonId }: { hackathonId: string }) {
                   </Button>
                 )}
 
-                {!isRegistered && hasEnded ? null : !isRegistered ? (
+                {!isRegistered && hasEnded ? null : !isRegistered && !teamsOpen ? (
+                  <Badge variant="outline" className="gap-1.5 text-muted-foreground">
+                    <Clock className="h-3.5 w-3.5" />Registration closed
+                  </Badge>
+                ) : !isRegistered ? (
                   <Button onClick={handleRegister} disabled={registering} className="gap-2">
                     {registering ? <Loader2 className="h-4 w-4 animate-spin" /> : <Rocket className="h-4 w-4" />}
                     {user ? 'Register' : 'Log in to register'}
@@ -2317,7 +2327,7 @@ function HackathonDetailView({ hackathonId }: { hackathonId: string }) {
         </Card>
 
         {/* Tabs */}
-        <Tabs defaultValue={initialTab} className="space-y-6">
+        <Tabs value={tab} onValueChange={setTab} className="space-y-6">
           {/* 2x2 on phones: four labelled tabs across a 375px screen clips the
               text, since TabsTrigger is whitespace-nowrap. h-auto because the
               base TabsList is a fixed height and would clip the second row. */}
@@ -2459,7 +2469,7 @@ function HackathonDetailView({ hackathonId }: { hackathonId: string }) {
                   </CardTitle>
                   <CardDescription>Available to guide teams and solo builders.</CardDescription>
                 </CardHeader>
-                <CardContent className="grid gap-3 sm:grid-cols-2">
+                <CardContent className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   {hackathon.mentors.map(mentor => (
                     <div key={mentor.userId || mentor.name} className="flex items-center gap-3">
                       <Avatar className="h-9 w-9">
@@ -2536,14 +2546,16 @@ function HackathonDetailView({ hackathonId }: { hackathonId: string }) {
                 <CardContent className="p-10 text-center space-y-4">
                   <Users className="h-12 w-12 mx-auto text-muted-foreground" />
                   <div className="space-y-1">
-                    <h3 className="font-semibold">Register to form a team</h3>
+                    <h3 className="font-semibold">{teamsOpen ? 'Register to form a team' : 'Registration closed'}</h3>
                     <p className="text-sm text-muted-foreground">
-                      You need to be registered before creating or joining a team.
+                      {teamsOpen ? 'You need to be registered before creating or joining a team.' : closedText}
                     </p>
                   </div>
-                  <Button onClick={handleRegister} disabled={registering} className="gap-2">
-                    <Rocket className="h-4 w-4" />Register now
-                  </Button>
+                  {teamsOpen && (
+                    <Button onClick={handleRegister} disabled={registering} className="gap-2">
+                      <Rocket className="h-4 w-4" />Register now
+                    </Button>
+                  )}
                 </CardContent>
               </Card>
             ) : (
@@ -2643,14 +2655,16 @@ function HackathonDetailView({ hackathonId }: { hackathonId: string }) {
                 <CardContent className="p-10 text-center space-y-4">
                   <Send className="h-12 w-12 mx-auto text-muted-foreground" />
                   <div className="space-y-1">
-                    <h3 className="font-semibold">Register to submit</h3>
+                    <h3 className="font-semibold">{teamsOpen ? 'Register to submit' : 'Registration closed'}</h3>
                     <p className="text-sm text-muted-foreground">
-                      Only registered participants can submit a project.
+                      {teamsOpen ? 'Only registered participants can submit a project.' : closedText}
                     </p>
                   </div>
-                  <Button onClick={handleRegister} disabled={registering} className="gap-2">
-                    <Rocket className="h-4 w-4" />Register now
-                  </Button>
+                  {teamsOpen && (
+                    <Button onClick={handleRegister} disabled={registering} className="gap-2">
+                      <Rocket className="h-4 w-4" />Register now
+                    </Button>
+                  )}
                 </CardContent>
               </Card>
             ) : (

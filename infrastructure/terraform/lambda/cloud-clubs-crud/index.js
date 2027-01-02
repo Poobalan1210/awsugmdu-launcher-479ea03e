@@ -12,4 +12,5 @@ exports.handler = withAccess('cloud-clubs', groupApi(process.env.CLOUD_CLUBS_TAB
   userId: 'cloudClubId',
   userFlag: 'isCloudClub',
   role: 'champ',
+  page: '/cloud-clubs',
 }));

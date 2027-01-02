@@ -8,6 +8,7 @@ const { changePoints, withHistory, baseOf, redeemableOf } = require('./shared/po
 const { publicUser, isMeetupVerified, profileSlug, indexFields, isMembershipUrl } = require('./shared/people');
 const stages = require('./shared/stages');
 const { deleteAccount } = require('./delete-account');
+const { safeMessage } = require('./shared/errors');
 
 const docClient = DynamoDBDocumentClient.from(new DynamoDBClient({ region: process.env.AWS_REGION }));
 
@@ -59,7 +60,7 @@ const handleRequest = async (event) => {
     }
   } catch (error) {
     console.error('Error:', error);
-    return respond(500, { error: error.message || 'Internal server error' });
+    return respond(500, { error: safeMessage(error) });
   }
 };
 

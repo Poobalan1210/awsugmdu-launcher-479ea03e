@@ -54,7 +54,7 @@ locals {
 
   lambda_access = {
     "achievements-crud" = { tables = { achievements = "write", users = "read" } }
-    "aws-events-crud"   = { tables = { aws_events = "write", aws_event_submissions = "write", users = "write", points_ledger = "write" } }
+    "aws-events-crud"   = { tables = { aws_events = "write", aws_event_submissions = "write", users = "write", points_ledger = "write" }, email = true }
     "badges-crud"       = { tables = { badges = "write", assertions = "write", users = "write" }, email = true }
     "builder-center-crud" = {
       tables = { builder_content = "write", builder_feed = "write", users = "write", points_ledger = "write",
@@ -69,8 +69,8 @@ locals {
       email = true
     }
     "circles-crud"     = { tables = { circles = "write", community_posts = "write", registrations = "write", users = "read" } }
-    "cloud-clubs-crud" = { tables = { cloud_clubs = "write", users = "write" } }
-    "colleges-crud"    = { tables = { colleges = "write", users = "write" } }
+    "cloud-clubs-crud" = { tables = { cloud_clubs = "write", users = "write" }, email = true }
+    "colleges-crud"    = { tables = { colleges = "write", users = "write" }, email = true }
     "discussions-crud" = { tables = { discussions = "write", users = "read" } }
     "hackathons-crud" = {
       # Participants are also added to the hackathon's sprint, and a deleted
@@ -94,8 +94,8 @@ locals {
       files  = { "s3:PutObject" = [aws_s3_bucket.profile_photos.arn, aws_s3_bucket.meetup_posters.arn, aws_s3_bucket.badge_images.arn] }
     }
     "social-crud"     = { tables = { social_posts = "write", users = "read" }, email = true, invokes = ["social-agent"] }
-    "spotlight-crud"  = { tables = { spotlight = "write", users = "write", points_ledger = "write" } }
-    "sprints-crud"    = { tables = { sprints = "write", registrations = "write", community_posts = "write", sprint_submissions = "write", users = "write", points_ledger = "write" } }
+    "spotlight-crud"  = { tables = { spotlight = "write", users = "write", points_ledger = "write" }, email = true }
+    "sprints-crud"    = { tables = { sprints = "write", registrations = "write", community_posts = "write", sprint_submissions = "write", users = "write", points_ledger = "write" }, email = true }
     "stats-crud"      = { tables = { users = "read", meetups = "read", sprints = "read" } }
     "store-crud"      = { tables = { store_items = "write", orders = "write", users = "write", points_ledger = "write" }, email = true }
     "user-roles-crud" = { tables = { users = "write" } }

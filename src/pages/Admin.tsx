@@ -9,16 +9,22 @@ import { Card, CardContent } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { Calendar, Users, Rocket, MessageSquare, Award, FileText, GraduationCap, Trophy, Medal, ShoppingBag, Loader2, Cloud, Star, Code2, Swords, Megaphone } from 'lucide-react';
+import { Calendar, Users, Rocket, MessageSquare, Award, FileText, GraduationCap, Trophy, Medal, ShoppingBag, Loader2, Cloud, Star, Code2, Swords, Megaphone, Inbox } from 'lucide-react';
 import { Sprint, User as UserType, Meetup, SpotlightSubmission } from '@/lib/types';
 import { getMeetups } from '@/lib/meetups';
 import { getSpotlightSubmissions } from '@/lib/spotlight';
 import { getSprints } from '@/lib/sprints';
-import { getPendingEventSubmissions } from '@/lib/awsEvents';
+import { getAWSEvents, getPendingEventSubmissions } from '@/lib/awsEvents';
 import { getOrders } from '@/lib/store';
+import { collegeApi } from '@/lib/colleges';
+import { cloudClubApi } from '@/lib/cloudClubs';
+import type { Group } from '@/lib/groups';
+import { getHackathons, getPendingHackathonSubmissions } from '@/lib/hackathons';
 import { getAllUsers } from '@/lib/userProfile';
 import { lazyPage } from '@/lib/lazyPage';
 import { useAuth } from '@/contexts/AuthContext';
+import { ReviewInbox, type InboxRow, type ReviewSource } from '@/components/admin/review/ReviewInbox';
+import { groupItems, hackathonItems, proofItems, spotlightItems, sprintItems } from '@/components/admin/review/reviewItems';
 import SprintsTab from '@/components/admin/tabs/SprintsTab';
 import { AccessDenied } from '@/components/common/AccessDenied';
 import { LoadFailed } from '@/components/common/LoadFailed';
@@ -54,6 +60,10 @@ interface AdminGroup {
 }
 
 const ADMIN_GROUPS: AdminGroup[] = [
+  {
+    label: 'To review',
+    tabs: [{ value: 'review', label: 'To review', icon: Inbox, canOpen: (a) => a.isTeam }],
+  },
   {
     label: 'Events',
     tabs: [
@@ -91,6 +101,11 @@ const ADMIN_GROUPS: AdminGroup[] = [
   },
 ];
 
+async function readGroups(api: typeof collegeApi | typeof cloudClubApi) {
+  const [tasks, groups] = await Promise.all([api.listTasks(), api.list() as Promise<Group[]>]);
+  return { tasks, groups };
+}
+
 export default function Admin() {
   const { user: authUser } = useAuth();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -100,6 +115,8 @@ export default function Admin() {
   const [loadingUsers, setLoadingUsers] = useState(true);
   const [usersFailed, setUsersFailed] = useState(false);
   const [sprints, setSprints] = useState<Sprint[]>([]);
+  const [loadingSprints, setLoadingSprints] = useState(true);
+  const [sprintsFailed, setSprintsFailed] = useState(false);
   const [spotlightSubmissions, setSpotlightSubmissions] = useState<SpotlightSubmission[]>([]);
   const [loadingSpotlight, setLoadingSpotlight] = useState(true);
   const [spotlightFailed, setSpotlightFailed] = useState(false);
@@ -110,10 +127,21 @@ export default function Admin() {
   // Volunteers run sprints and meetups, and review sprint and spotlight submissions.
   const { isAdmin, isTeam } = access;
 
-  // For the counts on their tabs. The tabs keep both up to date.
+  // For the counts on their tabs. The tabs keep them up to date.
   const proofs = useQuery({ queryKey: ['admin-aws-submissions'], queryFn: getPendingEventSubmissions, enabled: isAdmin });
   const orders = useQuery({ queryKey: ['admin-store-orders'], queryFn: () => getOrders(), enabled: isAdmin });
-  const waitingOrders = (orders.data ?? []).filter((o) => o.status === 'pending' || o.status === 'processing').length;
+  const collegeTasks = useQuery({ queryKey: ['admin-college-submissions'], queryFn: collegeApi.listSubmissions, enabled: isAdmin });
+  const clubTasks = useQuery({ queryKey: ['admin-club-submissions'], queryFn: cloudClubApi.listSubmissions, enabled: isAdmin });
+  const hackathonWork = useQuery({ queryKey: ['admin-hackathon-pending'], queryFn: getPendingHackathonSubmissions, enabled: isAdmin || access.isJudge });
+  const pendingCollegeTasks = (collegeTasks.data ?? []).filter((s) => s.status === 'pending');
+  const pendingClubTasks = (clubTasks.data ?? []).filter((s) => s.status === 'pending');
+  const waitingOrders = (orders.data ?? []).filter((o) => o.status === 'pending' || o.status === 'processing');
+
+  // What the work on the review screen is for. Only read when some is waiting.
+  const awsEvents = useQuery({ queryKey: ['admin-aws-events'], queryFn: getAWSEvents, enabled: !!proofs.data?.length });
+  const hackathons = useQuery({ queryKey: ['admin-review-hackathons'], queryFn: () => getHackathons(), enabled: isTeam && !!hackathonWork.data?.length });
+  const collegeNames = useQuery({ queryKey: ['admin-review-colleges'], queryFn: () => readGroups(collegeApi), enabled: pendingCollegeTasks.length > 0 });
+  const clubNames = useQuery({ queryKey: ['admin-review-clubs'], queryFn: () => readGroups(cloudClubApi), enabled: pendingClubTasks.length > 0 });
 
   const groups = ADMIN_GROUPS
     .map((group) => ({ ...group, tabs: group.tabs.filter((tab) => tab.canOpen?.(access) ?? isAdmin) }))
@@ -158,9 +186,13 @@ export default function Admin() {
     try {
       const fetchedSprints = await getSprints();
       setSprints(fetchedSprints);
+      setSprintsFailed(false);
     } catch (error) {
       console.error('Error fetching sprints for stats:', error);
       setStatsFailed(true);
+      setSprintsFailed(true);
+    } finally {
+      setLoadingSprints(false);
     }
   }, []);
 
@@ -206,11 +238,16 @@ export default function Admin() {
     sprints: pendingSubmissions.length,
     spotlight: pendingSpotlights.length,
     'aws-events': proofs.data?.length ?? 0,
-    store: waitingOrders,
+    store: waitingOrders.length,
+    hackathons: hackathonWork.data?.length ?? 0,
+    'college-champs': pendingCollegeTasks.length,
+    'cloud-clubs': pendingClubTasks.length,
   };
   // Work to review. Store orders are counted on their own tab.
-  const pendingReviews = pendingSubmissions.length + pendingSpotlights.length + (proofs.data?.length ?? 0);
-  const reviewsUnknown = statsFailed || spotlightFailed || proofs.isError;
+  const pendingReviews = pendingSubmissions.length + pendingSpotlights.length + (proofs.data?.length ?? 0)
+    + (hackathonWork.data?.length ?? 0) + pendingCollegeTasks.length + pendingClubTasks.length;
+  const reviewsUnknown = statsFailed || spotlightFailed || [proofs, collegeTasks, clubTasks, hackathonWork].some((q) => q.isError);
+  pendingByTab.review = pendingReviews + waitingOrders.length;
   const pendingIn = (group: AdminGroup) => group.tabs.reduce((sum, tab) => sum + (pendingByTab[tab.value] ?? 0), 0);
   const stats = [
     { label: 'Pending reviews', value: reviewsUnknown ? '–' : pendingReviews, color: 'text-primary' },
@@ -218,6 +255,19 @@ export default function Admin() {
     { label: 'Total sprints', value: sprints.length, color: 'text-amber-500' },
     { label: 'Total meetups', value: meetups.length, color: 'text-blue-500' },
   ];
+  const canSee = (tab: string) => tabs.some((t) => t.value === tab);
+  const reviewSources: ReviewSource[] = ([
+    { kind: 'sprints', label: 'Sprint', icon: Rocket, items: sprintItems(sprints, authUser), loading: loadingSprints, failed: sprintsFailed, refresh: fetchSprints },
+    { kind: 'hackathons', label: 'Hackathon', icon: Swords, items: hackathonItems(hackathonWork.data ?? [], hackathons.data, authUser), loading: hackathonWork.isLoading, failed: hackathonWork.isError, refresh: hackathonWork.refetch },
+    { kind: 'aws-events', label: 'AWS event', icon: Award, items: proofItems(proofs.data ?? [], awsEvents.data, authUser), loading: proofs.isLoading, failed: proofs.isError, refresh: proofs.refetch },
+    { kind: 'spotlight', label: 'Spotlight', icon: Star, items: spotlightItems(spotlightSubmissions, authUser), loading: loadingSpotlight, failed: spotlightFailed, refresh: fetchSpotlightSubmissions },
+    { kind: 'college-champs', label: 'College', icon: GraduationCap, items: groupItems('college-champs', collegeApi, pendingCollegeTasks, collegeNames.data?.tasks, collegeNames.data?.groups), loading: collegeTasks.isLoading, failed: collegeTasks.isError, refresh: collegeTasks.refetch },
+    { kind: 'cloud-clubs', label: 'Cloud Club', icon: Cloud, items: groupItems('cloud-clubs', cloudClubApi, pendingClubTasks, clubNames.data?.tasks, clubNames.data?.groups), loading: clubTasks.isLoading, failed: clubTasks.isError, refresh: clubTasks.refetch },
+  ] satisfies ReviewSource[]).filter((source) => canSee(source.kind));
+  const inboxRows: InboxRow[] = [
+    { tab: 'store', label: 'Store orders', icon: ShoppingBag, waitingSince: waitingOrders.map((o) => o.createdAt), loading: orders.isLoading, failed: orders.isError },
+    { tab: 'meetups', label: 'Draft events to publish', icon: Calendar, waitingSince: meetups.filter((m) => m.status === 'draft').map((m) => m.date), hideAge: true },
+  ].filter((row) => canSee(row.tab));
   // For tabs that work on the member list: wait for it, or say it failed.
   const withMembers = (tab: React.ReactNode) =>
     allUsers.length > 0 ? tab
@@ -230,21 +280,21 @@ export default function Admin() {
 
       <main className="flex-1 container mx-auto px-4 py-8">
         <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }}>
-          <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between mb-8 gap-4">
+          <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between mb-4 md:mb-8 gap-4">
             <div>
-              <h1 className="text-3xl font-bold">Admin Panel</h1>
-              <p className="text-muted-foreground">Manage events, sprints, and submissions</p>
+              <h1 className="text-2xl md:text-3xl font-bold">Admin Panel</h1>
+              <p className="hidden md:block text-muted-foreground">Manage events, sprints, and submissions</p>
             </div>
           </div>
 
           {/* Nobody else's account can read these numbers. */}
           {isTeam && (
-            <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-8">
+            <div className="grid grid-cols-4 gap-2 md:gap-4 mb-4 md:mb-8">
               {stats.map((stat) => (
                 <Card key={stat.label} className="glass-card">
-                  <CardContent className="p-4 text-center">
-                    <div className={`text-3xl font-bold ${stat.color}`}>{statsFailed ? '–' : stat.value}</div>
-                    <p className="text-sm text-muted-foreground">{stat.label}</p>
+                  <CardContent className="p-2 md:p-4 text-center">
+                    <div className={`text-xl md:text-3xl font-bold ${stat.color}`}>{statsFailed ? '–' : stat.value}</div>
+                    <p className="text-[11px] leading-tight md:text-sm text-muted-foreground">{stat.label}</p>
                   </CardContent>
                 </Card>
               ))}
@@ -272,7 +322,7 @@ export default function Admin() {
                 })}
               </nav>
             )}
-            {activeGroup && tabs.length > 1 && (
+            {activeGroup && activeGroup.tabs.length > 1 && (
               <TabsList className="mb-6 h-auto max-w-full flex-wrap justify-start gap-1">
                 {activeGroup.tabs.map(({ value, label, icon: Icon }) => (
                   <TabsTrigger key={value} value={value} className="gap-2">
@@ -285,9 +335,15 @@ export default function Admin() {
             )}
 
             <Suspense fallback={<div className="flex justify-center py-12" role="status" aria-label="Loading"><Loader2 className="h-8 w-8 animate-spin text-primary" /></div>}>
+            {isTeam && (
+              <TabsContent value="review">
+                <ReviewInbox sources={reviewSources} rows={inboxRows} userId={authUser?.id} isAdmin={isAdmin} onOpen={setActiveTab} />
+              </TabsContent>
+            )}
+
             {(isTeam || access.isSpeaker) && (
               <TabsContent value="sprints" className="space-y-6">
-                <SprintsTab canManage={isAdmin} canReview={isTeam} allUsers={allUsers} authUser={authUser} onRefreshStats={isTeam ? fetchSprints : undefined} />
+                <SprintsTab canManage={isAdmin} canReview={isTeam} allUsers={allUsers} authUser={authUser} onSprintsLoaded={isTeam ? setSprints : undefined} onRefreshMeetups={fetchMeetups} />
               </TabsContent>
             )}
 

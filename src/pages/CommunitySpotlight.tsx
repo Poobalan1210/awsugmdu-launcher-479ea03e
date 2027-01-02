@@ -3,6 +3,7 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { authHref } from '@/lib/redirect';
 import { motion, AnimatePresence } from 'framer-motion';
 import { format, formatDistanceToNow } from 'date-fns';
+import { ShowMoreButton } from '@/components/common/ShowMoreButton';
 import { Header } from '@/components/layout/Header';
 import { Footer } from '@/components/layout/Footer';
 import { Card, CardContent } from '@/components/ui/card';
@@ -664,7 +665,7 @@ function SpotlightDetailDialog({
         {/* Header — fixed */}
         <div className="px-4 sm:px-6 pt-3 sm:pt-5 pb-3 flex-shrink-0 border-b border-border/40">
           <DialogHeader className="text-left space-y-2 sm:space-y-3">
-            <DialogTitle className="text-lg sm:text-2xl font-extrabold tracking-tight leading-tight pr-8 line-clamp-2">
+            <DialogTitle className="text-lg sm:text-2xl font-extrabold tracking-tight leading-tight pr-8">
               {item.title}
             </DialogTitle>
             <DialogDescription asChild>
@@ -747,6 +748,8 @@ function SpotlightDetailDialog({
     </Dialog>
   );
 }
+
+const SPOTLIGHT_STEP = 9;
 
 export default function CommunitySpotlight() {
   const { user, isAuthenticated, isLoading: authLoading } = useAuth();
@@ -899,6 +902,7 @@ export default function CommunitySpotlight() {
   }, [submissions]);
 
   // Filtered results
+  const [shown, setShown] = useState(SPOTLIGHT_STEP);
   const filteredSubmissions = useMemo(() => {
     return submissions.filter((item) => {
       // Type filter
@@ -1084,16 +1088,17 @@ export default function CommunitySpotlight() {
             <>
               <div className="flex items-center justify-between mb-6">
                 <p className="text-sm text-muted-foreground">
-                  Showing <span className="font-bold text-foreground">{filteredSubmissions.length}</span> spotlight{filteredSubmissions.length !== 1 ? 's' : ''}
+                  <span className="font-bold text-foreground">{filteredSubmissions.length}</span> spotlight{filteredSubmissions.length !== 1 ? 's' : ''}
                 </p>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
                 <AnimatePresence mode="popLayout">
-                  {filteredSubmissions.map((item) => (
+                  {filteredSubmissions.slice(0, shown).map((item) => (
                     <SpotlightCard key={item.id} item={item} onClick={() => openDetail(item)} />
                   ))}
                 </AnimatePresence>
               </div>
+              <ShowMoreButton shown={shown} total={filteredSubmissions.length} onMore={() => setShown(shown + SPOTLIGHT_STEP)} label="spotlights" />
             </>
           )}
         </section>

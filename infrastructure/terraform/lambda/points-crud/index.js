@@ -6,6 +6,7 @@ const { callerId } = require('./shared/verify-auth');
 const { scanAll } = require('./shared/db');
 const { changePoints, pointHistory, toPointActivity, HIDDEN_TYPES } = require('./shared/points');
 const stages = require('./shared/stages');
+const { safeMessage } = require('./shared/errors');
 
 const client = new DynamoDBClient({});
 const docClient = DynamoDBDocumentClient.from(client);
@@ -78,7 +79,7 @@ const handleRequest = async (event) => {
     console.error('Error:', error);
     return createResponse(500, { 
       error: 'Internal server error',
-      message: error.message 
+      message: safeMessage(error) 
     });
   }
 };

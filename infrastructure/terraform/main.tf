@@ -498,7 +498,10 @@ resource "aws_lambda_function" "sprints_crud" {
   timeout          = 30
 
   environment {
-    variables = local.lambda_env["sprints-crud"]
+    variables = merge(local.lambda_env["sprints-crud"], {
+      SES_FROM_EMAIL = var.email_from
+      APP_URL        = var.app_url
+    })
   }
 
   tags = {

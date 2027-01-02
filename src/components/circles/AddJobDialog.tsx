@@ -112,7 +112,7 @@ export function AddJobDialog({ groupId, user, onPosted }: AddJobDialogProps) {
             />
           </div>
 
-          <div className="grid gap-4 sm:grid-cols-2">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div className="space-y-2">
               <Label htmlFor="job-category">Category</Label>
               <Input
@@ -133,7 +133,7 @@ export function AddJobDialog({ groupId, user, onPosted }: AddJobDialogProps) {
             </div>
           </div>
 
-          <div className="grid gap-4 sm:grid-cols-2">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div className="space-y-2">
               <Label htmlFor="job-location">Location</Label>
               <Input

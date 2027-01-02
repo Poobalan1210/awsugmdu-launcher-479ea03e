@@ -18,9 +18,11 @@ import { toast } from 'sonner';
 import { 
   Session, Sprint, Submission, SubmissionField, User as UserType,
 } from '@/lib/types';
-import { getSprints, createSprint, updateSprint, deleteSprint, addSession, updateSession, deleteSession, reviewSubmission, CreateSessionData } from '@/lib/sprints';
+import { getSprints, createSprint, updateSprint, deleteSprint, updateSession, deleteSession, reviewSubmission, CreateSessionData } from '@/lib/sprints';
 import { uploadFileToS3 } from '@/lib/s3Upload';
+import { useShowWhenOpened } from '@/hooks/useShowWhenOpened';
 import { SessionPerson, SessionPeopleManager } from '@/components/admin/shared/AdminShared';
+import { CreateMeetupDialog } from '@/components/admin/meetups/MeetupFormDialogs';
 import { SubmissionFormBuilder } from '@/components/shared/SubmissionFormBuilder';
 import { confirmAction } from '@/lib/confirm';
 import { LoadFailed } from '@/components/common/LoadFailed';
@@ -34,7 +36,10 @@ interface SprintsTabProps {
   /** For picking a session's people. */
   allUsers: UserType[];
   authUser: UserType | null;
-  onRefreshStats?: () => void;
+  /** Gets the list each time it is loaded, for the page's own counts. */
+  onSprintsLoaded?: (sprints: Sprint[]) => void;
+  /** After a session is added, since sessions are meetups. */
+  onRefreshMeetups?: () => void;
 }
 
 // --------------------------------------------------------------------------
@@ -43,23 +48,29 @@ interface SprintsTabProps {
 
 const QUEUE_PAGE_SIZE = 10;
 
-function SubmissionReview({ submission, submissionFormConfig, readOnly = false, onAction }: {
+function SubmissionReview({ submission, submissionFormConfig, readOnly = false, busy = false, open, onOpenChange, onAction }: {
   submission: Submission & { sprintTitle: string };
   submissionFormConfig?: SubmissionField[];
   /** Hides the points and approve/reject panel. */
   readOnly?: boolean;
+  /** A review is being saved. */
+  busy?: boolean;
+  /** Set by the review queue, which opens the next one. Left out: it opens on its own. */
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
   onAction: (action: 'approve' | 'reject', points?: number, feedback?: string) => void
 }) {
   const [points, setPoints] = useState(submission.points || 100);
   const [feedback, setFeedback] = useState(submission.feedback || '');
   const [showFeedback, setShowFeedback] = useState(false);
+  const card = useShowWhenOpened(open);
 
   const isPending = submission.status === 'pending';
 
   return (
     <Card className="glass-card overflow-hidden border-border/40 hover:border-primary/30 transition-all duration-300">
       <CardContent className="p-0">
-        <Collapsible defaultOpen={false} className="w-full group/main-collapsible">
+        <Collapsible ref={card} open={open} onOpenChange={onOpenChange} className="w-full scroll-mt-20 group/main-collapsible">
           <CollapsibleTrigger asChild>
             <div role="button" tabIndex={0} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.currentTarget.click(); } }} className="p-4 border-b border-border/50 bg-muted/20 flex flex-wrap items-center justify-between gap-4 cursor-pointer hover:bg-muted/30 transition-colors">
               <div className="flex items-center gap-3">
@@ -186,7 +197,7 @@ function SubmissionReview({ submission, submissionFormConfig, readOnly = false, 
                   </div>
                 )}
 
-                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-1 xl:grid-cols-2">
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-1 xl:grid-cols-2">
                   {(submission.blogUrl || submission.githubUrl) && (
                     <div className="space-y-2">
                       <p className="text-[10px] font-bold text-muted-foreground uppercase tracking-widest pl-1">Project Links</p>
@@ -301,6 +312,7 @@ function SubmissionReview({ submission, submissionFormConfig, readOnly = false, 
                           size="sm"
                           variant="destructive"
                           className="h-10 text-xs font-bold"
+                          disabled={busy}
                           onClick={(e) => { 
                             e.preventDefault(); 
                             e.stopPropagation(); 
@@ -314,6 +326,7 @@ function SubmissionReview({ submission, submissionFormConfig, readOnly = false, 
                           type="button"
                           size="sm"
                           className="h-10 text-xs font-bold bg-[#f97316] hover:bg-[#ea580c] text-white"
+                          disabled={busy}
                           onClick={(e) => { 
                             e.preventDefault(); 
                             e.stopPropagation(); 
@@ -525,11 +538,9 @@ function EditSprintDialog({ sprint, onSuccess }: { sprint: Sprint; onSuccess?: (
   );
 }
 
-const emptySession = { title: '', date: '', time: '', duration: '90', description: '', meetingLink: '', meetupUrl: '', posterImage: '' };
 type SessionPeople = { hosts?: SessionPerson[]; speakers?: SessionPerson[]; volunteers?: SessionPerson[] };
 
-function sessionForm(session?: Session) {
-  if (!session) return emptySession;
+function sessionForm(session: Session) {
   return {
     title: session.title || '', date: session.date || '', time: session.time || '',
     duration: String(parseInt(session.duration || '', 10) || 90),
@@ -538,17 +549,17 @@ function sessionForm(session?: Session) {
   };
 }
 
-function sessionPeople(session?: Session): SessionPeople {
+function sessionPeople(session: Session): SessionPeople {
   // Older sessions name one speaker instead of a list.
-  const speakers = session?.speakers?.length ? session.speakers : session?.speaker ? [{
+  const speakers = session.speakers?.length ? session.speakers : session.speaker ? [{
     userId: session.speakerId, name: session.speaker, photo: session.speakerPhoto,
     designation: session.speakerDesignation, company: session.speakerCompany, linkedIn: session.speakerLinkedIn,
   }] : [];
-  return { hosts: session?.hosts || [], speakers, volunteers: session?.volunteers || [] };
+  return { hosts: session.hosts || [], speakers, volunteers: session.volunteers || [] };
 }
 
-/** Adds a session, or edits the one it is given. */
-function SessionDialog({ sprint, session, onSuccess, allUsers }: { sprint: Sprint; session?: Session; onSuccess?: () => void; allUsers: UserType[] }) {
+/** Edits a session saved on the sprint itself. New ones are meetups, which is what the sprint page lists. */
+function EditSessionDialog({ sprint, session, onSuccess, allUsers }: { sprint: Sprint; session: Session; onSuccess?: () => void; allUsers: UserType[] }) {
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [uploadingImage, setUploadingImage] = useState(false);
@@ -558,7 +569,7 @@ function SessionDialog({ sprint, session, onSuccess, allUsers }: { sprint: Sprin
 
   const handleOpenChange = (next: boolean) => {
     // An edit always starts from the session as it is now.
-    if (next && session) {
+    if (next) {
       setFormData(sessionForm(session));
       setPeopleData(sessionPeople(session));
     }
@@ -569,10 +580,6 @@ function SessionDialog({ sprint, session, onSuccess, allUsers }: { sprint: Sprin
     e.preventDefault();
     if (!peopleData.speakers || peopleData.speakers.length === 0) {
       toast.error('Please add at least one speaker for this session');
-      return;
-    }
-    if (!session && !formData.posterImage) {
-      toast.error('Please add a poster image for this session');
       return;
     }
     setLoading(true);
@@ -593,20 +600,13 @@ function SessionDialog({ sprint, session, onSuccess, allUsers }: { sprint: Sprin
         time: formData.time,
         duration: `${formData.duration} minutes`,
         description: formData.description,
-        // Sent empty when editing, so a link can be taken off.
-        meetingLink: formData.meetingLink || (session ? '' : undefined),
-        meetupUrl: formData.meetupUrl || (session ? '' : undefined),
-        posterImage: formData.posterImage || (session ? '' : undefined)
+        // Sent even when empty, so a link can be taken off.
+        meetingLink: formData.meetingLink,
+        meetupUrl: formData.meetupUrl,
+        posterImage: formData.posterImage
       };
-      if (session) {
-        await updateSession(sprint.id, session.id, sessionData);
-        toast.success('Session updated');
-      } else {
-        await addSession(sprint.id, sessionData);
-        toast.success('Session added successfully!');
-        setFormData(emptySession);
-        setPeopleData(sessionPeople());
-      }
+      await updateSession(sprint.id, session.id, sessionData);
+      toast.success('Session updated');
       setOpen(false);
       onSuccess?.();
     } catch (error) {
@@ -617,18 +617,12 @@ function SessionDialog({ sprint, session, onSuccess, allUsers }: { sprint: Sprin
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogTrigger asChild>
-        {session ? (
-          <Button type="button" variant="ghost" size="sm" aria-label={`Edit ${session.title}`}><Edit className="h-4 w-4" /></Button>
-        ) : (
-          <Button type="button" variant="outline" size="sm" className="gap-1">
-            <Video className="h-4 w-4" /> Add Session
-          </Button>
-        )}
+        <Button type="button" variant="ghost" size="sm" aria-label={`Edit ${session.title}`}><Edit className="h-4 w-4" /></Button>
       </DialogTrigger>
       <DialogContent className="max-w-3xl max-h-[90vh] overflow-y-auto">
         <DialogHeader>
-          <DialogTitle>{session ? `Edit ${session.title}` : `Add Session to ${sprint.title}`}</DialogTitle>
-          <DialogDescription>{session ? `A session in ${sprint.title}. People who signed up stay signed up.` : 'Create a new session for this sprint.'}</DialogDescription>
+          <DialogTitle>Edit {session.title}</DialogTitle>
+          <DialogDescription>A session in {sprint.title}. People who signed up stay signed up.</DialogDescription>
         </DialogHeader>
         <form onSubmit={handleSubmit} className="space-y-6">
           <div className="space-y-4">
@@ -662,9 +656,9 @@ function SessionDialog({ sprint, session, onSuccess, allUsers }: { sprint: Sprin
               <Textarea rows={4} value={formData.description} onChange={(e) => setFormData({ ...formData, description: e.target.value })} placeholder="Objectives..." required />
             </div>
             <div className="space-y-2">
-              <Label>Poster Image{session ? '' : ' *'}</Label>
+              <Label>Poster Image</Label>
               <div className="flex gap-2">
-                <Input value={formData.posterImage} onChange={(e) => setFormData({ ...formData, posterImage: e.target.value })} placeholder="URL or upload" required={!session} />
+                <Input value={formData.posterImage} onChange={(e) => setFormData({ ...formData, posterImage: e.target.value })} placeholder="URL or upload" />
                 <input ref={fileInputRef} type="file" accept="image/*" className="hidden" onChange={async (e) => {
                   const file = e.target.files?.[0];
                   if (!file) return;
@@ -686,7 +680,7 @@ function SessionDialog({ sprint, session, onSuccess, allUsers }: { sprint: Sprin
             <SessionPeopleManager sessionData={peopleData} onUpdate={setPeopleData} allUsers={allUsers} />
           </div>
           <div className="flex gap-2 pt-4 border-t">
-            <Button type="submit" className="flex-1" disabled={loading || uploadingImage}>{session ? 'Save' : 'Create Session'}</Button>
+            <Button type="submit" className="flex-1" disabled={loading || uploadingImage}>Save</Button>
             <Button type="button" variant="outline" onClick={() => setOpen(false)}>Cancel</Button>
           </div>
         </form>
@@ -699,12 +693,14 @@ function SessionDialog({ sprint, session, onSuccess, allUsers }: { sprint: Sprin
 // Main SprintsTab Component
 // --------------------------------------------------------------------------
 
-export default function SprintsTab({ canManage, canReview, allUsers, authUser, onRefreshStats }: SprintsTabProps) {
+export default function SprintsTab({ canManage, canReview, allUsers, authUser, onSprintsLoaded, onRefreshMeetups }: SprintsTabProps) {
   const [sprints, setSprints] = useState<Sprint[]>([]);
   const [allSubmissions, setAllSubmissions] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadFailed, setLoadFailed] = useState(false);
   const [queuePage, setQueuePage] = useState(0);
+  const [openInQueue, setOpenInQueue] = useState<string | null>(null);
+  const [reviewing, setReviewing] = useState(false);
 
   const fetchSprints = async (silent = false) => {
     if (!silent) setLoading(true);
@@ -713,8 +709,7 @@ export default function SprintsTab({ canManage, canReview, allUsers, authUser, o
       setSprints(data);
       setLoadFailed(false);
       setAllSubmissions(data.flatMap(s => (s.submissions || []).map(sub => ({ ...sub, sprintTitle: s.title, sprintId: s.id }))));
-      // Refresh global admin stats if callback provided
-      onRefreshStats?.();
+      onSprintsLoaded?.(data);
     } catch (e) {
       toast.error('Failed to fetch sprints');
       if (!silent) setLoadFailed(true);
@@ -727,7 +722,8 @@ export default function SprintsTab({ canManage, canReview, allUsers, authUser, o
     fetchSprints();
   }, []);
 
-  const handleSubmissionAction = async (subId: string, sprintId: string, action: string, points?: number, feedback?: string) => {
+  const handleSubmissionAction = async (subId: string, sprintId: string, action: string, points?: number, feedback?: string, nextId?: string) => {
+    setReviewing(true);
     try {
       await reviewSubmission(sprintId, {
         submissionId: subId,
@@ -737,10 +733,15 @@ export default function SprintsTab({ canManage, canReview, allUsers, authUser, o
         reviewedBy: authUser?.id || '',
         reviewerName: authUser?.name
       });
-      toast.success(`Submission ${action}d!`);
-      fetchSprints(true); // Silent refresh in background
+      toast.success(action === 'approve' ? 'Submission approved' : 'Submission rejected');
+      // The next one opens once this one has left the list, so a second click
+      // can't land on it by mistake.
+      await fetchSprints(true);
+      if (nextId) setOpenInQueue(nextId);
     } catch (e) {
       toast.error(e instanceof Error ? e.message : 'Failed to review submission');
+    } finally {
+      setReviewing(false);
     }
   };
 
@@ -775,6 +776,7 @@ export default function SprintsTab({ canManage, canReview, allUsers, authUser, o
     .sort((a, b) => a.submittedAt.localeCompare(b.submittedAt));
   const lastQueuePage = Math.max(0, Math.ceil(queue.length / QUEUE_PAGE_SIZE) - 1);
   const currentQueuePage = Math.min(queuePage, lastQueuePage);
+  const nextInQueue = (id: string) => (queue[queue.findIndex(s => s.id === id) + 1] ?? queue.find(s => s.id !== id))?.id;
   const formConfigOf = (sprintId: string) => sprints.find(s => s.id === sprintId)?.submissionFormConfig;
 
   return (
@@ -793,7 +795,10 @@ export default function SprintsTab({ canManage, canReview, allUsers, authUser, o
                 key={sub.id}
                 submission={sub}
                 submissionFormConfig={formConfigOf(sub.sprintId)}
-                onAction={(a, p, f) => handleSubmissionAction(sub.id, sub.sprintId, a, p, f)}
+                busy={reviewing}
+                open={openInQueue === sub.id}
+                onOpenChange={(open) => setOpenInQueue(open ? sub.id : null)}
+                onAction={(a, p, f) => handleSubmissionAction(sub.id, sub.sprintId, a, p, f, nextInQueue(sub.id))}
               />
             ))}
           <Pager page={currentQueuePage} pageSize={QUEUE_PAGE_SIZE} total={queue.length} onPageChange={setQueuePage} label="submissions" />
@@ -823,7 +828,7 @@ export default function SprintsTab({ canManage, canReview, allUsers, authUser, o
                     </div>
                   </div>
                   <div className="flex flex-wrap gap-2">
-                    {canReview && <SessionDialog sprint={sprint} allUsers={allUsers} onSuccess={() => fetchSprints(true)} />}
+                    {canReview && <CreateMeetupDialog sprint={sprint} allUsers={allUsers} onSuccess={onRefreshMeetups} />}
                     <ViewParticipantsDialog sprint={sprint} />
                     {canManage && (<>
                     <EditSprintDialog sprint={sprint} onSuccess={() => fetchSprints(true)} />
@@ -841,7 +846,7 @@ export default function SprintsTab({ canManage, canReview, allUsers, authUser, o
                           <p className="text-xs text-muted-foreground">{[session.date, session.time].filter(Boolean).join(' at ')}</p>
                         </div>
                         <div className="flex shrink-0">
-                          <SessionDialog sprint={sprint} session={session} allUsers={allUsers} onSuccess={() => fetchSprints(true)} />
+                          <EditSessionDialog sprint={sprint} session={session} allUsers={allUsers} onSuccess={() => fetchSprints(true)} />
                           <Button type="button" variant="ghost" size="sm" className="text-destructive hover:text-destructive" aria-label={`Delete ${session.title}`} onClick={() => handleDeleteSession(sprint.id, session)}><Trash2 className="h-4 w-4" /></Button>
                         </div>
                       </li>
@@ -867,6 +872,7 @@ export default function SprintsTab({ canManage, canReview, allUsers, authUser, o
                               submission={sub}
                               submissionFormConfig={sprint.submissionFormConfig}
                               readOnly={!canReview}
+                              busy={reviewing}
                               onAction={(a, p, f) => handleSubmissionAction(sub.id, sub.sprintId, a, p, f)}
                             />
                           ))}

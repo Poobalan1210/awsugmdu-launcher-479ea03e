@@ -168,7 +168,7 @@ export function EventsSection() {
         <TabsContent value="upcoming">
           {upcomingEvents.length > 0 ? (
             <motion.div 
-              className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3"
+              className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3"
               variants={containerVariants}
               initial="hidden"
               whileInView="visible"
@@ -190,7 +190,7 @@ export function EventsSection() {
         <TabsContent value="past">
           {pastEvents.length > 0 ? (
             <motion.div 
-              className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3"
+              className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3"
               variants={containerVariants}
               initial="hidden"
               whileInView="visible"

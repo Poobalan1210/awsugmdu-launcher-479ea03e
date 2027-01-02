@@ -11,6 +11,8 @@ const { DynamoDBClient } = require('@aws-sdk/client-dynamodb');
 const { DynamoDBDocumentClient, PutCommand, GetCommand, UpdateCommand, DeleteCommand } = require('@aws-sdk/lib-dynamodb');
 const { scanAll, transact, cancelCodes } = require('./db');
 const { authorOf } = require('./people');
+const { safeMessage } = require('./errors');
+const { sendResult } = require('./result-email');
 const { callerId, callerIsTeam, reviewPointsProblem } = require('./verify-auth');
 
 const headers = {
@@ -33,6 +35,7 @@ const withoutType = ({ type, ...item }) => item;
  *   activity     'college_task_approved'
  *   userId, userFlag  'champCollegeId', 'isCollegeChamp' on the member
  *   role         given to the lead
+ *   page         the site's page for these groups
  */
 function groupApi(TABLE, names) {
   const docClient = DynamoDBDocumentClient.from(new DynamoDBClient({ region: process.env.AWS_REGION }));
@@ -78,7 +81,7 @@ function groupApi(TABLE, names) {
         { condition: group[field] ? `${field} = :was` : `attribute_not_exists(${field})` });
       if (group2) return saved(group2);
     }
-    throw new Error('Too many changes at once. Please try again.');
+    throw Object.assign(new Error('Too many changes at once. Please try again.'), { expose: true });
   }
 
   // ── Groups ──────────────────────────────────────────────────────
@@ -279,8 +282,17 @@ function groupApi(TABLE, names) {
         continue;
       }
       if (status === 'approved' && submission.submittedBy) await logApproval(submission, points, reviewedBy, now);
+      await tellMember(submission, { status, points, reviewComments });
       return respond(200, { success: true, submission: withoutType({ ...submission, ...changes }) });
     }
+  }
+
+  async function tellMember(submission, { status, points, reviewComments }) {
+    const [task, group] = await Promise.all([read(submission.taskId), readGroup(submission[idField])]).catch(() => []);
+    await sendResult(docClient, {
+      userIds: [submission.submittedBy], status, kind: 'task', title: task?.title || `${label} task`, points, pointsFor: group?.name || `Your ${label}`,
+      feedback: reviewComments, nextStep: 'You can send it again from the task list.', page: names.page,
+    });
   }
 
   /** Show the approval in the member's activity. The points are the group's. */
@@ -394,7 +406,7 @@ function groupApi(TABLE, names) {
       return respond(404, { error: 'Not found' });
     } catch (error) {
       console.error('Error:', error);
-      return respond(500, { error: error.message || 'Internal server error' });
+      return respond(500, { error: safeMessage(error) });
     }
   };
 }

@@ -366,9 +366,6 @@ export default function Signup() {
 
       // Create user profile in DynamoDB
       try {
-        // Wait for auth session
-        await new Promise(resolve => setTimeout(resolve, 1000));
-
         await createUserProfile({
           userId,
           email: formData.email,
@@ -397,9 +394,6 @@ export default function Signup() {
           description: "Your profile has been created successfully.",
         });
 
-        // Wait for DynamoDB eventual consistency
-        await new Promise(resolve => setTimeout(resolve, 2000));
-        
         // Refresh user data in auth context to include the avatar
         await refreshUser();
         

@@ -282,7 +282,7 @@ export default function SocialTab({ isLead }: { isLead: boolean }) {
             {open.isLoading ? (
               <div className="flex justify-center py-12"><Loader2 className="h-6 w-6 animate-spin text-muted-foreground" aria-label="Loading" /></div>
             ) : (
-              <div className="grid gap-6 md:grid-cols-2 xl:grid-cols-4">
+              <div className="grid grid-cols-1 gap-6 md:grid-cols-2 xl:grid-cols-4">
                 {BOARD.map(({ status, hint }) => {
                   const posts = (open.data || []).filter((p) => p.status === status).sort(byDate);
                   return (

@@ -69,7 +69,10 @@ resource "aws_lambda_function" "colleges_crud" {
   timeout          = 30
 
   environment {
-    variables = local.lambda_env["colleges-crud"]
+    variables = merge(local.lambda_env["colleges-crud"], {
+      SES_FROM_EMAIL = var.email_from
+      APP_URL        = var.app_url
+    })
   }
 
   tags = {

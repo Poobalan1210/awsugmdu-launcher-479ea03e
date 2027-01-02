@@ -1,6 +1,6 @@
 const crypto = require('crypto');
 const { DynamoDBClient } = require('@aws-sdk/client-dynamodb');
-const { DynamoDBDocumentClient, PutCommand, GetCommand, UpdateCommand, DeleteCommand, QueryCommand, ScanCommand, TransactWriteCommand } = require('@aws-sdk/lib-dynamodb');
+const { DynamoDBDocumentClient, PutCommand, GetCommand, UpdateCommand, DeleteCommand, TransactWriteCommand } = require('@aws-sdk/lib-dynamodb');
 const { SESClient, SendEmailCommand } = require('@aws-sdk/client-ses');
 // Mirrored from lambda/shared/checkout.js by deploy.sh — edit the master copy.
 // Prize claims in the campaign Lambda use the same checks.
@@ -8,7 +8,8 @@ const { validateCheckout } = require('./shared/checkout');
 const { withAccess } = require('./shared/access');
 const { callerId, callerIsAdmin } = require('./shared/verify-auth');
 const { pointsItems, redeemableOf, changePoints } = require('./shared/points');
-const { transact, cancelCodes } = require('./shared/db');
+const { transact, cancelCodes, scanAll, queryAll } = require('./shared/db');
+const { safeMessage } = require('./shared/errors');
 
 const client = new DynamoDBClient({});
 const docClient = DynamoDBDocumentClient.from(client);
@@ -239,7 +240,7 @@ const handleRequest = async (event) => {
     return respond(404, { message: 'Route not found' });
   } catch (error) {
     console.error('Error:', error);
-    return respond(500, { message: error.message });
+    return respond(500, { message: safeMessage(error) });
   }
 };
 
@@ -259,9 +260,9 @@ async function listStoreItems(includeCodes) {
     TableName: STORE_ITEMS_TABLE
   };
 
-  const result = await docClient.send(new ScanCommand(params));
+  const items = await scanAll(docClient, params);
 
-  return respond(200, (result.Items || []).map((item) => forCatalogue(item, includeCodes)));
+  return respond(200, items.map((item) => forCatalogue(item, includeCodes)));
 }
 
 async function createStoreItem(data) {
@@ -439,21 +440,21 @@ async function listOrders(userId) {
         ':userId': userId
       }
     };
-    const result = await docClient.send(new QueryCommand(params));
+    const orders = await queryAll(docClient, params);
     return {
       statusCode: 200,
       headers: corsHeaders,
-      body: JSON.stringify(result.Items || [])
+      body: JSON.stringify(orders)
     };
   } else {
     params = {
       TableName: ORDERS_TABLE
     };
-    const result = await docClient.send(new ScanCommand(params));
+    const orders = await scanAll(docClient, params);
     return {
       statusCode: 200,
       headers: corsHeaders,
-      body: JSON.stringify(result.Items || [])
+      body: JSON.stringify(orders)
     };
   }
 }

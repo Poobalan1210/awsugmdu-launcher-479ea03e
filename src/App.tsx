@@ -8,6 +8,7 @@ import { BrowserRouter, Navigate, Routes, Route } from "react-router-dom";
 import { MotionConfig } from "framer-motion";
 import { AuthProvider } from "@/contexts/AuthContext";
 import { ConfirmHost } from "@/components/common/ConfirmHost";
+import { PageErrorBoundary } from "@/components/common/PageErrorBoundary";
 import { RouteEffects } from "@/components/common/RouteEffects";
 import Index from "./pages/Index";
 
@@ -71,6 +72,7 @@ const App = () => (
         <ConfirmHost />
         <BrowserRouter>
           <RouteEffects />
+          <PageErrorBoundary>
           <Suspense fallback={<PageFallback />}>
           <Routes>
             <Route path="/" element={<Index />} />
@@ -134,6 +136,7 @@ const App = () => (
             <Route path="*" element={<NotFound />} />
           </Routes>
           </Suspense>
+          </PageErrorBoundary>
         </BrowserRouter>
         </MotionConfig>
       </TooltipProvider>

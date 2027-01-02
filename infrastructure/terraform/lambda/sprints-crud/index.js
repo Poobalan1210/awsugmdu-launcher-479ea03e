@@ -8,6 +8,8 @@ const { register, withPeople, withPeopleAll, removeEvent } = require('./shared/r
 const { thread } = require('./shared/threads');
 const { listSubmissions, addSubmission, findSubmission, reviewItems, submissionCount, removeSubmissions } = require('./shared/submissions');
 const { authorOf } = require('./shared/people');
+const { safeMessage } = require('./shared/errors');
+const { sendResult } = require('./shared/result-email');
 
 const client = new DynamoDBClient({ region: process.env.AWS_REGION });
 const docClient = DynamoDBDocumentClient.from(client);
@@ -129,7 +131,7 @@ const handleRequest = async (event) => {
     console.error('Error:', error);
     return createResponse(500, { 
       error: 'Internal server error',
-      message: error.message 
+      message: safeMessage(error) 
     });
   }
 };
@@ -562,6 +564,10 @@ async function reviewSubmission(sprintId, submissionId, event) {
     now,
   });
   if (!saved) return createResponse(409, { error: 'Someone else just reviewed this submission. Refresh to see it.' });
+  await sendResult(docClient, {
+    userIds: [submission.userId], status, kind: 'sprint submission for', title, points: awarded, feedback,
+    nextStep: 'You can send a new submission while the sprint is open.',
+  });
   return respondWithSprint(200, sprintId, event, { submission: { ...submission, ...changes } });
 }
 

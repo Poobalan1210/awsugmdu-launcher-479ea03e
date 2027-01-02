@@ -37,6 +37,7 @@ import { toast } from 'sonner';
 import { useNavigate } from 'react-router-dom';
 import { Trash2 } from 'lucide-react';
 import { EditProfileDialog } from '@/components/profile/EditProfileDialog';
+import { MySubmissions } from '@/components/profile/MySubmissions';
 import { ContentHistory } from '@/components/profile/ContentHistory';
 import { BuilderCenterActions } from '@/components/profile/BuilderCenterActions';
 import { BuilderCenterClaimCard } from '@/components/profile/BuilderCenterClaimCard';
@@ -1048,7 +1049,7 @@ export default function Profile() {
           />
         )}
 
-        <Tabs defaultValue="badges" className="space-y-6">
+        <Tabs defaultValue={['activity', 'submissions'].find((tab) => tab === searchParams.get('tab')) ?? 'badges'} className="space-y-6">
           <TabsList className={`grid w-full max-w-2xl ${SHOW_CONTENT_TABS ? 'grid-cols-5' : 'grid-cols-3'}`}>
             <TabsTrigger value="badges" className="px-1 text-xs sm:text-sm">Badges</TabsTrigger>
             <TabsTrigger value="activity" className="px-1 text-xs sm:text-sm">Activity</TabsTrigger>
@@ -1080,7 +1081,7 @@ export default function Profile() {
                 </CardHeader>
                 <CardContent>
                   {user.badges.length > 0 ? (
-                    <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                    <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
                       {user.badges.map((badge, index) => (
                         <OpenBadgeCard
                           key={badge.id}
@@ -1102,7 +1103,7 @@ export default function Profile() {
                   {isOwnProfile && (
                     <div className="mt-8">
                       <h3 className="font-semibold text-muted-foreground mb-4">Badges to Unlock</h3>
-                      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
                         {allBadges
                           .filter((b) => !user.badges.find((cb) => cb.id === b.id))
                           .map((badge) => (
@@ -1134,7 +1135,7 @@ export default function Profile() {
               transition={{ duration: 0.3 }}
               className="space-y-6"
             >
-              <div className="grid gap-6 md:grid-cols-2">
+              <div className="grid grid-cols-1 gap-6 md:grid-cols-2">
                 <Card className="glass-card">
                   <CardHeader>
                     <CardTitle className="flex items-center gap-2">
@@ -1504,11 +1505,11 @@ export default function Profile() {
               animate={{ opacity: 1 }}
               transition={{ duration: 0.3 }}
             >
-              <Card className="glass-card">
+              {isOwnProfile ? <MySubmissions user={user} sprints={sprints} /> : <Card className="glass-card">
                 <CardHeader>
                   <CardTitle className="flex items-center gap-2">
                     <FileText className="h-5 w-5 text-primary" />
-                    {isOwnProfile ? 'Your Submissions' : `${user.name.split(' ')[0]}'s Submissions`}
+                    {`${user.name.split(' ')[0]}'s Submissions`}
                   </CardTitle>
                   <CardDescription>
                     All sprint submissions and their status
@@ -1596,15 +1597,10 @@ export default function Profile() {
                     <div className="text-center py-8">
                       <FileText className="h-12 w-12 text-muted-foreground mx-auto mb-4" />
                       <p className="text-muted-foreground">No submissions yet.</p>
-                      {isOwnProfile && (
-                        <Button asChild className="mt-4">
-                          <Link to="/skill-sprint">Join a Sprint</Link>
-                        </Button>
-                      )}
                     </div>
                   )}
                 </CardContent>
-              </Card>
+              </Card>}
             </motion.div>
           </TabsContent>
         </Tabs>
@@ -1760,7 +1756,7 @@ export default function Profile() {
               <Button
                 variant="outline"
                 asChild
-                className="w-full"
+                className="h-auto min-h-10 w-full whitespace-normal"
               >
                 <a href={getMeetupGroupUrl()} target="_blank" rel="noopener noreferrer">
                   Join AWS User Group Madurai on Meetup <ExternalLink className="h-4 w-4 ml-2" />

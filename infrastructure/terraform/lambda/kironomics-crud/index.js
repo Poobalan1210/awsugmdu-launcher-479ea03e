@@ -18,6 +18,7 @@ const {
 } = require('@aws-sdk/lib-dynamodb');
 const crypto = require('crypto');
 const { withAccess } = require('./shared/access');
+const { safeMessage } = require('./shared/errors');
 
 const client = new DynamoDBClient({});
 const docClient = DynamoDBDocumentClient.from(client);
@@ -740,7 +741,7 @@ const handleRequest = async (event) => {
     return createResponse(404, { error: 'Not found', path, method });
   } catch (error) {
     console.error('Kironomics error:', error);
-    return createResponse(500, { error: 'Internal server error', message: error.message });
+    return createResponse(500, { error: 'Internal server error', message: safeMessage(error) });
   }
 };
 

@@ -30,7 +30,6 @@ const {
   UpdateCommand,
   DeleteCommand,
   QueryCommand,
-  ScanCommand,
 } = require('@aws-sdk/lib-dynamodb');
 const crypto = require('crypto');
 const AdmZip = require('adm-zip');
@@ -38,9 +37,11 @@ const AdmZip = require('adm-zip');
 const { sendEmail, renderEmail, APP_URL } = require('./shared/email');
 const { withAccess } = require('./shared/access');
 const { callerId: verifiedCallerId } = require('./shared/verify-auth');
-const { transact, cancelCodes } = require('./shared/db');
+const { transact, cancelCodes, queryAll, scanAll } = require('./shared/db');
 const { pointsItems, baseOf, redeemableOf } = require('./shared/points');
 const { register } = require('./shared/registrations');
+const { safeMessage } = require('./shared/errors');
+const { sendResult } = require('./shared/result-email');
 
 const client = new DynamoDBClient({ region: process.env.AWS_REGION });
 const docClient = DynamoDBDocumentClient.from(client);
@@ -269,13 +270,12 @@ async function fetchTeam(teamId) {
 }
 
 async function fetchTeamsByHackathon(hackathonId) {
-  const result = await docClient.send(new QueryCommand({
+  return queryAll(docClient, {
     TableName: TEAMS_TABLE,
     IndexName: 'hackathonId-index',
     KeyConditionExpression: 'hackathonId = :h',
     ExpressionAttributeValues: { ':h': hackathonId },
-  }));
-  return result.Items || [];
+  });
 }
 
 async function fetchTeamByJoinCode(hackathonId, joinCode) {
@@ -340,7 +340,7 @@ const handleRequest = async (event) => {
     return await dispatch(event);
   } catch (error) {
     console.error('Unhandled error:', error);
-    return createResponse(500, { error: 'Internal server error', message: error.message });
+    return createResponse(500, { error: 'Internal server error', message: safeMessage(error) });
   }
 };
 
@@ -656,25 +656,22 @@ async function listHackathons(event) {
 
   let items;
   if (query.sprintId) {
-    const result = await docClient.send(new QueryCommand({
+    items = await queryAll(docClient, {
       TableName: HACKATHONS_TABLE,
       IndexName: 'sprintId-index',
       KeyConditionExpression: 'sprintId = :s',
       ExpressionAttributeValues: { ':s': query.sprintId },
-    }));
-    items = result.Items || [];
+    });
   } else if (query.status) {
-    const result = await docClient.send(new QueryCommand({
+    items = await queryAll(docClient, {
       TableName: HACKATHONS_TABLE,
       IndexName: 'status-index',
       KeyConditionExpression: '#s = :s',
       ExpressionAttributeNames: { '#s': 'status' },
       ExpressionAttributeValues: { ':s': query.status },
-    }));
-    items = result.Items || [];
+    });
   } else {
-    const result = await docClient.send(new ScanCommand({ TableName: HACKATHONS_TABLE }));
-    items = result.Items || [];
+    items = await scanAll(docClient, { TableName: HACKATHONS_TABLE });
   }
 
   // Drafts are unpublished: titles, prizes and rules must not be readable by
@@ -906,21 +903,21 @@ async function deleteHackathon(id, event) {
   // reference to a hackathon that no longer exists.
   let unlinkedMeetups = 0;
   try {
-    const linked = await docClient.send(new ScanCommand({
+    const linked = await scanAll(docClient, {
       TableName: MEETUPS_TABLE,
       FilterExpression: 'hackathonId = :h',
       ExpressionAttributeValues: { ':h': id },
       ProjectionExpression: 'id',
-    }));
+    });
 
-    await Promise.all((linked.Items || []).map(meetup => docClient.send(new UpdateCommand({
+    await Promise.all(linked.map(meetup => docClient.send(new UpdateCommand({
       TableName: MEETUPS_TABLE,
       Key: { id: meetup.id },
       UpdateExpression: 'REMOVE hackathonId SET updatedAt = :u',
       ExpressionAttributeValues: { ':u': nowIso() },
     }))));
 
-    unlinkedMeetups = (linked.Items || []).length;
+    unlinkedMeetups = linked.length;
   } catch (error) {
     // Non-fatal: the hackathon still goes away, and a stale id on a meetup only
     // means the linkage renders as nothing.
@@ -3049,13 +3046,12 @@ const removeSubmission = (submission, { reviewedBy, hackathonTitle }) => saveWit
 });
 
 async function fetchSubmissionsByHackathon(hackathonId) {
-  const result = await docClient.send(new QueryCommand({
+  return queryAll(docClient, {
     TableName: SUBMISSIONS_TABLE,
     IndexName: 'hackathonId-index',
     KeyConditionExpression: 'hackathonId = :h',
     ExpressionAttributeValues: { ':h': hackathonId },
-  }));
-  return result.Items || [];
+  });
 }
 
 async function listSubmissions(hackathonId, event) {
@@ -3270,6 +3266,15 @@ async function reviewSubmission(hackathonId, submissionId, event) {
     },
   });
   if (!current) return createResponse(404, { error: 'Submission not found' });
+
+  // Changing only the points or the feedback sends nothing new.
+  if (current.status !== body.status) {
+    await sendResult(docClient, {
+      userIds: await pointRecipients(current).catch(() => [current.userId]),
+      status: body.status, kind: 'hackathon submission for', title: hackathon?.title || 'the hackathon', points,
+      feedback: body.feedback,
+    });
+  }
 
   return createResponse(200, {
     submission: updated,

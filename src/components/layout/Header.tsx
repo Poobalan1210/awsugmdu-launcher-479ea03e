@@ -62,6 +62,9 @@ const programItems = [
   { name: 'AWS Events', path: '/aws-events', description: 'Official AWS events and conferences', icon: CalendarDays },
 ];
 
+// A finished campaign's page stays open, under "Past programs".
+const pastPrograms = () => (campaignIsLive() ? [] : programItems.filter((item) => item.path === CAMPAIGN_NAV.path));
+
 export function Header() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const location = useLocation();
@@ -81,6 +84,8 @@ export function Header() {
   const { isAdmin, canOpenAdmin } = getAccess(user);
   // A sprint's or hackathon's own page belongs to its program too.
   const isOpen = (path: string) => location.pathname === path || location.pathname.startsWith(`${path}/`);
+  const past = pastPrograms();
+  const currentPrograms = programItems.filter((item) => !past.includes(item));
   const isProgramsActive = programItems.some(item => isOpen(item.path));
 
   const linkClass = (active: boolean) =>
@@ -139,7 +144,7 @@ export function Header() {
               </NavigationMenuTrigger>
               <NavigationMenuContent>
                 <ul className="grid w-[420px] gap-1 p-2">
-                  {programItems.map(item => {
+                  {currentPrograms.map(item => {
                     const Icon = item.icon;
                     const active = isOpen(item.path);
                     return (
@@ -164,6 +169,15 @@ export function Header() {
                       </li>
                     );
                   })}
+                  {past.map(item => (
+                    <li key={item.path} className="border-t pt-1">
+                      <NavigationMenuLink asChild>
+                        <Link to={item.path} className={cn('block rounded-md px-3 py-2 text-xs text-muted-foreground transition-colors hover:bg-muted focus:bg-muted', isOpen(item.path) && 'bg-muted')}>
+                          Past programs: {item.name}
+                        </Link>
+                      </NavigationMenuLink>
+                    </li>
+                  ))}
                 </ul>
               </NavigationMenuContent>
             </NavigationMenuItem>
@@ -279,16 +293,23 @@ export function Header() {
 
         {/* Programs section */}
         <p className="px-4 pt-3 pb-1 text-xs font-semibold uppercase tracking-wider text-muted-foreground">Programs</p>
-        {programItems.map(item => {
+        <div className="grid grid-cols-2 gap-1">
+        {currentPrograms.map(item => {
           const Icon = item.icon;
           const active = isOpen(item.path);
           return (
-            <Link key={item.path} to={item.path} onClick={() => setMobileMenuOpen(false)} className={`flex items-center gap-3 px-4 py-3 rounded-md text-sm font-medium transition-colors ${active ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground hover:bg-muted'}`}>
+            <Link key={item.path} to={item.path} onClick={() => setMobileMenuOpen(false)} className={`flex items-center gap-2 px-3 py-3 sm:px-4 rounded-md text-sm font-medium transition-colors ${active ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground hover:bg-muted'}`}>
               <Icon className="h-4 w-4 shrink-0" />
               {item.name}
             </Link>
           );
         })}
+        </div>
+        {past.map(item => (
+          <Link key={item.path} to={item.path} onClick={() => setMobileMenuOpen(false)} className="px-4 py-3 rounded-md text-sm text-muted-foreground transition-colors hover:bg-muted">
+            Past programs: {item.name}
+          </Link>
+        ))}
 
         {canOpenAdmin && <Link to="/admin" onClick={() => setMobileMenuOpen(false)} className={`px-4 py-3 rounded-md text-sm font-medium transition-colors flex items-center gap-2 ${location.pathname.startsWith('/admin') ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground hover:bg-muted'}`}>
           <Shield className="h-4 w-4" />

@@ -243,7 +243,7 @@ export function SocialPostDialog({ post, initialDate, isLead, onChanged, onDelet
           </DialogDescription>
         </DialogHeader>
 
-        <div className="grid gap-6 md:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+        <div className="grid grid-cols-1 gap-6 md:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
           <fieldset disabled={locked || !!busy || !!rewriting} className="min-w-0 space-y-4">
             <div className="space-y-1.5">
               <Label htmlFor="social-title">Title (only your team sees this)</Label>

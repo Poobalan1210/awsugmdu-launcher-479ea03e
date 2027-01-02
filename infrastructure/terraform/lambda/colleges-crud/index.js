@@ -12,4 +12,5 @@ exports.handler = withAccess('colleges', groupApi(process.env.COLLEGES_TABLE_NAM
   userId: 'champCollegeId',
   userFlag: 'isCollegeChamp',
   role: 'champ',
+  page: '/college-champs',
 }));

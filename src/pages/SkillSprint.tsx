@@ -934,7 +934,7 @@ export default function SkillSprint() {
                     <span className="w-3 h-3 rounded-full bg-green-500 animate-pulse" />
                     Active Sprint
                   </h2>
-                  <div className="grid gap-6 md:grid-cols-2 lg:grid-cols-3">
+                  <div className="grid grid-cols-1 gap-6 md:grid-cols-2 lg:grid-cols-3">
                     {activeSprints.map((sprint, index) => (
                       <motion.div
                         key={sprint.id}
@@ -957,7 +957,7 @@ export default function SkillSprint() {
               {upcomingSprints.length > 0 && (
                 <section className="mb-12">
                   <h2 className="text-2xl font-bold mb-6">Upcoming Sprints</h2>
-                  <div className="grid gap-6 md:grid-cols-2 lg:grid-cols-3">
+                  <div className="grid grid-cols-1 gap-6 md:grid-cols-2 lg:grid-cols-3">
                     {upcomingSprints.map((sprint, index) => (
                       <motion.div
                         key={sprint.id}
@@ -980,7 +980,7 @@ export default function SkillSprint() {
               {completedSprints.length > 0 && (
                 <section>
                   <h2 className="text-2xl font-bold mb-6">Past Sprints</h2>
-                  <div className="grid gap-6 md:grid-cols-2 lg:grid-cols-3">
+                  <div className="grid grid-cols-1 gap-6 md:grid-cols-2 lg:grid-cols-3">
                     {completedSprints.map((sprint, index) => (
                       <motion.div
                         key={sprint.id}

@@ -10,21 +10,21 @@ import { Meetup } from '@/lib/types';
 import { useAuth } from '@/contexts/AuthContext';
 import { useQueryClient } from '@tanstack/react-query';
 
-interface PostEventUploadsProps {
+/** Adds photos to an event's page. Organisers only: whoever shows it checks that. */
+export function EventPhotosDialog({ meetup, open: externalOpen, onOpenChange, hideTrigger = false, onUploaded }: {
   meetup: Meetup;
-}
-
-export function PostEventUploads({ meetup }: PostEventUploadsProps) {
-  const { user } = useAuth();
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+  hideTrigger?: boolean;
+  onUploaded?: () => void;
+}) {
   const queryClient = useQueryClient();
   const [isUploadingPhotos, setIsUploadingPhotos] = useState(false);
-  const [photoDialogOpen, setPhotoDialogOpen] = useState(false);
+  const [internalOpen, setInternalOpen] = useState(false);
+  const photoDialogOpen = externalOpen ?? internalOpen;
+  const setPhotoDialogOpen = onOpenChange ?? setInternalOpen;
   const [selectedPhotos, setSelectedPhotos] = useState<File[]>([]);
   const photoInputRef = useRef<HTMLInputElement>(null);
-
-  const isAdmin = user?.role === 'organiser' || user?.role === 'admin';
-
-  if (!isAdmin) return null;
 
   const handlePhotoSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files || []);
@@ -56,12 +56,84 @@ export function PostEventUploads({ meetup }: PostEventUploadsProps) {
       setSelectedPhotos([]);
       setPhotoDialogOpen(false);
       queryClient.invalidateQueries({ queryKey: ['meetup', meetup.id] });
+      onUploaded?.();
     } catch (error) {
       toast.error(error instanceof Error ? error.message : 'Failed to upload photos');
     } finally {
       setIsUploadingPhotos(false);
     }
   };
+
+  return (
+    <Dialog open={photoDialogOpen} onOpenChange={setPhotoDialogOpen}>
+      {!hideTrigger && <DialogTrigger asChild>
+        <Button variant="outline" className="gap-2">
+          <ImageIcon className="h-4 w-4" />
+          Add Event Photos
+        </Button>
+      </DialogTrigger>}
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>Upload Event Photos</DialogTitle>
+        </DialogHeader>
+        <div className="space-y-4">
+          <input
+            ref={photoInputRef}
+            type="file"
+            accept="image/*"
+            multiple
+            onChange={handlePhotoSelect}
+            className="hidden"
+          />
+          <Button
+            variant="outline"
+            className="w-full h-24 border-dashed gap-2"
+            onClick={() => photoInputRef.current?.click()}
+          >
+            <Upload className="h-5 w-5" />
+            Select Photos
+          </Button>
+          {selectedPhotos.length > 0 && (
+            <div className="space-y-2">
+              <p className="text-sm text-muted-foreground">{selectedPhotos.length} photo(s) selected</p>
+              <div className="grid grid-cols-3 gap-2">
+                {selectedPhotos.map((file, i) => (
+                  <div key={i} className="relative rounded-md overflow-hidden aspect-square bg-muted/20">
+                    <img src={URL.createObjectURL(file)} alt={file.name} className="w-full h-full object-cover" />
+                    <button
+                      onClick={() => setSelectedPhotos(prev => prev.filter((_, idx) => idx !== i))}
+                      className="absolute top-1 right-1 p-0.5 bg-destructive/80 text-destructive-foreground rounded-full"
+                      aria-label="Remove"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+          <Button
+            onClick={handleUploadPhotos}
+            disabled={selectedPhotos.length === 0 || isUploadingPhotos}
+            className="w-full gap-2"
+          >
+            {isUploadingPhotos ? (
+              <><Loader2 className="h-4 w-4 animate-spin" /> Uploading...</>
+            ) : (
+              <><Upload className="h-4 w-4" /> Upload {selectedPhotos.length} Photo(s)</>
+            )}
+          </Button>
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+export function PostEventUploads({ meetup }: { meetup: Meetup }) {
+  const { user } = useAuth();
+  const isAdmin = user?.role === 'organiser' || user?.role === 'admin';
+
+  if (!isAdmin) return null;
 
   return (
     <Card className="glass-card">
@@ -72,68 +144,7 @@ export function PostEventUploads({ meetup }: PostEventUploadsProps) {
         </CardTitle>
       </CardHeader>
       <CardContent className="space-y-6">
-        {/* Upload Photos Button */}
-        <Dialog open={photoDialogOpen} onOpenChange={setPhotoDialogOpen}>
-          <DialogTrigger asChild>
-            <Button variant="outline" className="gap-2">
-              <ImageIcon className="h-4 w-4" />
-              Add Event Photos
-            </Button>
-          </DialogTrigger>
-          <DialogContent>
-            <DialogHeader>
-              <DialogTitle>Upload Event Photos</DialogTitle>
-            </DialogHeader>
-            <div className="space-y-4">
-              <input
-                ref={photoInputRef}
-                type="file"
-                accept="image/*"
-                multiple
-                onChange={handlePhotoSelect}
-                className="hidden"
-              />
-              <Button
-                variant="outline"
-                className="w-full h-24 border-dashed gap-2"
-                onClick={() => photoInputRef.current?.click()}
-              >
-                <Upload className="h-5 w-5" />
-                Select Photos
-              </Button>
-              {selectedPhotos.length > 0 && (
-                <div className="space-y-2">
-                  <p className="text-sm text-muted-foreground">{selectedPhotos.length} photo(s) selected</p>
-                  <div className="grid grid-cols-3 gap-2">
-                    {selectedPhotos.map((file, i) => (
-                      <div key={i} className="relative rounded-md overflow-hidden aspect-square bg-muted/20">
-                        <img src={URL.createObjectURL(file)} alt={file.name} className="w-full h-full object-cover" />
-                        <button
-                          onClick={() => setSelectedPhotos(prev => prev.filter((_, idx) => idx !== i))}
-                          className="absolute top-1 right-1 p-0.5 bg-destructive/80 text-destructive-foreground rounded-full"
-                          aria-label="Remove"
-                        >
-                          <X className="h-3 w-3" />
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-              <Button
-                onClick={handleUploadPhotos}
-                disabled={selectedPhotos.length === 0 || isUploadingPhotos}
-                className="w-full gap-2"
-              >
-                {isUploadingPhotos ? (
-                  <><Loader2 className="h-4 w-4 animate-spin" /> Uploading...</>
-                ) : (
-                  <><Upload className="h-4 w-4" /> Upload {selectedPhotos.length} Photo(s)</>
-                )}
-              </Button>
-            </div>
-          </DialogContent>
-        </Dialog>
+        <EventPhotosDialog meetup={meetup} />
       </CardContent>
     </Card>
   );

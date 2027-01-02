@@ -6,6 +6,7 @@ const { scanAll, queryAll } = require('./shared/db');
 const { authorOf } = require('./shared/people');
 const { saveWithPoints, changePoints } = require('./shared/points');
 const { safeMessage } = require('./shared/errors');
+const { sendResult } = require('./shared/result-email');
 
 const client = new DynamoDBClient({ region: process.env.AWS_REGION });
 const docClient = DynamoDBDocumentClient.from(client);
@@ -402,6 +403,8 @@ async function reviewSubmission(id, event) {
     now,
   });
   if (!saved) return createResponse(409, { error: 'Someone else just reviewed this submission. Refresh to see it.' });
+  // adminNotes are for organisers only, so the email leaves them out.
+  await sendResult(docClient, { userIds: [submission.userId], status, kind: 'Community Spotlight submission', title: submission.title, points: awardedPoints });
 
   // Fetch updated submission
   const updated = await docClient.send(new GetCommand({

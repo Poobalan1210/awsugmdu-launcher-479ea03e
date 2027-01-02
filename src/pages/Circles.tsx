@@ -1553,7 +1553,7 @@ export default function Circles() {
                   <p className="text-muted-foreground mb-6">
                     Curated by AI agents. Follow along for the latest.
                   </p>
-                  <div className="grid gap-6 md:grid-cols-2 lg:grid-cols-3">
+                  <div className="grid grid-cols-1 gap-6 md:grid-cols-2 lg:grid-cols-3">
                     {agentGroups.map((group, index) => (
                       <motion.div
                         key={group.id}
@@ -1576,7 +1576,7 @@ export default function Circles() {
                 <section className="mb-12">
                   <h2 className="text-2xl font-bold mb-1">Community Circles</h2>
                   <p className="text-muted-foreground mb-6">Run by members. Join in, ask questions and share.</p>
-                  <div className="grid gap-6 md:grid-cols-2 lg:grid-cols-3">
+                  <div className="grid grid-cols-1 gap-6 md:grid-cols-2 lg:grid-cols-3">
                     {communityGroups.map((group, index) => (
                       <motion.div
                         key={group.id}

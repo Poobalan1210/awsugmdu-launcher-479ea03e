@@ -115,7 +115,7 @@ export default function Store() {
 
       <main className="flex-1">
         {/* Hero */}
-        <section className="py-16 bg-gradient-to-br from-purple-500/10 via-background to-background">
+        <section className="py-8 md:py-16 bg-gradient-to-br from-purple-500/10 via-background to-background">
           <div className="container mx-auto px-4">
             <div className="flex flex-col md:flex-row items-center justify-between gap-6">
               <div>
@@ -147,7 +147,7 @@ export default function Store() {
         </section>
 
         {/* Products */}
-        <section className="py-16 container mx-auto px-4">
+        <section className="py-8 md:py-16 container mx-auto px-4">
           {/* Category Filter */}
           {categories.length > 2 && <div className="mb-6 flex flex-wrap items-center gap-4">
             <Label htmlFor="category-filter" className="text-sm font-medium">Filter by Category:</Label>
@@ -177,7 +177,7 @@ export default function Store() {
               {loadFailed && <Button variant="outline" onClick={() => loadStoreItems()}>Try again</Button>}
             </div>
           ) : (
-            <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
+            <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3">
               {filteredItems.map((item) => {
                 // A winner's prize: claimed with their coupon, free, even if
                 // it shows out of stock while the organisers restock.
@@ -264,7 +264,7 @@ export default function Store() {
         <section className="py-16 bg-muted/30">
           <div className="container mx-auto px-4 text-center">
             <h2 className="text-2xl font-bold mb-8">How to Earn Points</h2>
-            <div className="grid gap-6 md:grid-cols-3 max-w-4xl mx-auto">
+            <div className="grid grid-cols-1 gap-6 md:grid-cols-3 max-w-4xl mx-auto">
               {WAYS_TO_EARN.map(({ title, body, label, path }, index) => (
                 <div key={path} className="p-6">
                   <div className="w-12 h-12 rounded-full bg-primary/10 flex items-center justify-center mx-auto mb-4">

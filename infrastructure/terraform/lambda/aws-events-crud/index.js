@@ -20,6 +20,7 @@ const { callerId, callerIsAdmin } = require('./shared/verify-auth');
 const { scanAll, queryAll, transact, cancelCodes } = require('./shared/db');
 const { authorOf } = require('./shared/people');
 const { saveWithPoints } = require('./shared/points');
+const { sendResult } = require('./shared/result-email');
 
 // A member has one proof per event, unless it is rejected. A second row in the
 // submissions table, `held#<eventId>#<userId>`, keeps their place so two
@@ -321,6 +322,11 @@ const handleRequest = async (event) => {
         if (!saved) {
           return { statusCode: 409, headers, body: JSON.stringify({ message: 'Someone else just reviewed this submission. Refresh to see it.' }) };
         }
+        await sendResult(docClient, {
+          userIds: [submission.userId], status, kind: 'proof of attendance for', title: awsEvent?.title || 'an AWS event', points,
+          // Another of their proofs may already hold the place for this event.
+          nextStep: !held || holdsPlace ? 'You can send another photo from the AWS Events page.' : undefined,
+        });
 
         return {
           statusCode: 200,

@@ -175,17 +175,17 @@ const Leaderboard = () => {
                       animate={{ opacity: 1, y: 0 }}
                       transition={{ duration: 0.3 }}
                     >
-                      <div className={`flex items-center gap-4 p-4 rounded-lg border transition-all ${getRankStyle(user.rank)} ${currentUser?.id === user.id ? 'ring-2 ring-primary' : ''}`}>
-                        <div className="flex items-center justify-center w-10">
+                      <div className={`flex items-center gap-2 p-3 sm:gap-4 sm:p-4 rounded-lg border transition-all ${getRankStyle(user.rank)} ${currentUser?.id === user.id ? 'ring-2 ring-primary' : ''}`}>
+                        <div className="flex items-center justify-center w-8 sm:w-10 shrink-0">
                           {getRankIcon(user.rank)}
                         </div>
-                        <Link to={profilePath(user.name, user.id)} className="flex items-center gap-4 flex-1 min-w-0">
-                          <Avatar className="h-12 w-12 border-2 border-border">
+                        <Link to={profilePath(user.name, user.id)} className="flex items-center gap-2 sm:gap-4 flex-1 min-w-0">
+                          <Avatar className="h-9 w-9 sm:h-12 sm:w-12 border-2 border-border">
                             <AvatarImage src={user.avatar} alt={user.name} />
                             <AvatarFallback>{user.name?.charAt(0) || '?'}</AvatarFallback>
                           </Avatar>
                           <div className="flex-1 min-w-0">
-                            <p className="font-semibold text-lg truncate">{user.name}</p>
+                            <p className="font-semibold text-sm sm:text-lg line-clamp-2 [overflow-wrap:anywhere] sm:line-clamp-1">{user.name}</p>
                             {user.badgeCount > 0 && (
                               <p className="text-xs text-muted-foreground mt-1">
                                 {user.badgeCount} {user.badgeCount === 1 ? 'badge' : 'badges'} earned
@@ -194,7 +194,7 @@ const Leaderboard = () => {
                           </div>
                         </Link>
                         <div className="text-right">
-                          <p className="font-bold text-xl text-primary">{(user.points || 0).toLocaleString()}</p>
+                          <p className="font-bold text-base sm:text-xl text-primary">{(user.points || 0).toLocaleString()}</p>
                           <p className="text-xs text-muted-foreground">points</p>
                         </div>
                         {currentUser?.id === user.id && (

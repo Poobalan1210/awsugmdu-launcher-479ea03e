@@ -2,6 +2,7 @@ import { useState, useMemo, useEffect } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { motion, Variants } from 'framer-motion';
 import { renderRichContent } from '@/lib/markdown';
+import { ShowMoreButton } from '@/components/common/ShowMoreButton';
 import { Header } from '@/components/layout/Header';
 import { Footer } from '@/components/layout/Footer';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -592,6 +593,8 @@ function MeetupDetail({ meetup: initialMeetup, onBack }: { meetup: Meetup; onBac
   );
 }
 
+const PAST_STEP = 9;
+
 export default function Meetups() {
   const [searchParams, setSearchParams] = useSearchParams();
   const meetupId = searchParams.get('id');
@@ -624,6 +627,7 @@ export default function Meetups() {
   const pastMeetups = allMeetups.filter(m => m.status === 'completed');
 
   // Past events open first when nothing is coming up.
+  const [pastShown, setPastShown] = useState(PAST_STEP);
   const [chosenTab, setChosenTab] = useState<string | null>(null);
   const nothingUpcoming = !isLoading && upcomingMeetups.length === 0;
   const activeTab = chosenTab ?? (nothingUpcoming && pastMeetups.length > 0 ? 'past' : 'upcoming');
@@ -697,7 +701,7 @@ export default function Meetups() {
                 ) : (
                   <>
                     <motion.div
-                      className="grid gap-6 md:grid-cols-2 lg:grid-cols-3"
+                      className="grid grid-cols-1 gap-6 md:grid-cols-2 lg:grid-cols-3"
                       variants={containerVariants}
                       initial="hidden"
                       animate="visible"
@@ -734,12 +738,12 @@ export default function Meetups() {
                   </Card>
                 ) : (
                   <motion.div
-                    className="grid gap-6 md:grid-cols-2 lg:grid-cols-3"
+                    className="grid grid-cols-1 gap-6 md:grid-cols-2 lg:grid-cols-3"
                     variants={containerVariants}
                     initial="hidden"
                     animate="visible"
                   >
-                    {pastMeetups.map((meetup) => (
+                    {pastMeetups.slice(0, pastShown).map((meetup) => (
                       <MeetupCard
                         key={meetup.id}
                         meetup={meetup}
@@ -748,6 +752,7 @@ export default function Meetups() {
                     ))}
                   </motion.div>
                 )}
+                <ShowMoreButton shown={pastShown} total={pastMeetups.length} onMore={() => setPastShown(pastShown + PAST_STEP)} label="events" />
                 {!isLoading && pastMeetups.length === 0 && (
                   <Card className="glass-card">
                     <CardContent className="p-12 text-center">

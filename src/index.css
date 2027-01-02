@@ -100,6 +100,8 @@
 
   body {
     @apply bg-background text-foreground antialiased;
+    /* Long links and names wrap rather than run off their card. */
+    overflow-wrap: break-word;
   }
 
   html {
@@ -107,7 +109,18 @@
   }
 }
 
+/* Icons keep their size next to long text. Not in a layer: the class comes from
+   the icon library, so Tailwind would drop the rule as unused. */
+svg.lucide {
+  flex-shrink: 0;
+}
+
 @layer utilities {
+
+  /* A long link in a shortened text must not stretch its card past the screen. */
+  [class*='line-clamp-'] {
+    overflow-wrap: anywhere;
+  }
 
   /* Gradient text effect */
   .gradient-text {

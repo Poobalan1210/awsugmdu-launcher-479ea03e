@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -29,7 +30,7 @@ import {
 } from '@/lib/types';
 import {
   getHackathons, createHackathon, updateHackathon, deleteHackathon,
-  getHackathonTeams, getHackathonSubmissions, reviewHackathonSubmission,
+  getHackathonTeams, getHackathonSubmissions, getPendingHackathonSubmissions, reviewHackathonSubmission,
   addHackathonResource, deleteHackathonResource,
   addHackathonMentor, removeHackathonMentor, removeIndividualMentor,
   assignTeamMentor, removeTeamMentor, updateTeam,
@@ -40,6 +41,7 @@ import {
 import { getSprints } from '@/lib/sprints';
 import { getAllUsers } from '@/lib/userProfile';
 import { useAuth } from '@/contexts/AuthContext';
+import { useShowWhenOpened } from '@/hooks/useShowWhenOpened';
 import { SubmissionFormBuilder } from '@/components/shared/SubmissionFormBuilder';
 import { UserSelect, UserMultiSelect, SessionPerson } from '@/components/admin/shared/AdminShared';
 import { confirmAction } from '@/lib/confirm';
@@ -1358,16 +1360,20 @@ function TeamRenameField({ hackathonId, team, onRenamed }: {
 // Submissions review
 // ---------------------------------------------------------------------------
 
-function SubmissionCard({ hackathon, submission, memberCount, onReviewed }: {
+function SubmissionCard({ hackathon, submission, memberCount, open, onOpenChange, onReviewed }: {
   hackathon: Hackathon;
   submission: HackathonSubmission;
   /** Members on the submitting team, used to explain who gets the points. */
   memberCount: number;
-  onReviewed: () => void;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  /** Finishes once the list is up to date. */
+  onReviewed: () => Promise<void>;
 }) {
   const { user: authUser } = useAuth();
   const [points, setPoints] = useState(String(submission.points || 100));
   const [feedback, setFeedback] = useState(submission.feedback || '');
+  const card = useShowWhenOpened(open);
   const [busy, setBusy] = useState(false);
 
   const formConfig = hackathon.submissionFormConfig || [];
@@ -1395,7 +1401,7 @@ function SubmissionCard({ hackathon, submission, memberCount, onReviewed }: {
         toast.success('Submission rejected');
       }
 
-      onReviewed();
+      await onReviewed();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to review submission');
     } finally {
@@ -1406,7 +1412,7 @@ function SubmissionCard({ hackathon, submission, memberCount, onReviewed }: {
   const entries = Object.entries(submission.customFields || {});
 
   return (
-    <Collapsible className="rounded-lg border group/sub">
+    <Collapsible ref={card} open={open} onOpenChange={onOpenChange} className="scroll-mt-20 rounded-lg border group/sub">
       <CollapsibleTrigger className="w-full p-3 flex items-center justify-between gap-3 hover:bg-muted/40 transition-colors text-left">
         <div className="flex items-center gap-3 min-w-0">
           <Avatar className="h-8 w-8">
@@ -1552,9 +1558,22 @@ function SubmissionsPanel({ hackathon, submissions, teams, onReviewed }: {
   hackathon: Hackathon;
   submissions: HackathonSubmission[];
   teams: HackathonTeam[];
-  onReviewed: () => void;
+  onReviewed: () => Promise<void>;
 }) {
-  const [filter, setFilter] = useState<'all' | 'pending' | 'approved' | 'rejected'>('all');
+  // Starts on the work that is waiting, if there is any.
+  const [filter, setFilter] = useState<'all' | 'pending' | 'approved' | 'rejected'>(
+    () => submissions.some(s => s.status === 'pending') ? 'pending' : 'all',
+  );
+  const [openId, setOpenId] = useState<string | null>(null);
+
+  // After a first review the next waiting one opens. Changing an earlier
+  // decision stays where it is.
+  const handleReviewed = async (reviewed: HackathonSubmission) => {
+    const waiting = filtered.filter(s => s.status === 'pending' || s.id === reviewed.id);
+    const next = waiting[waiting.findIndex(s => s.id === reviewed.id) + 1] ?? waiting.find(s => s.id !== reviewed.id);
+    await onReviewed();
+    if (reviewed.status === 'pending') setOpenId(next?.id ?? null);
+  };
 
   const filtered = filter === 'all' ? submissions : submissions.filter(s => s.status === filter);
   const counts = {
@@ -1596,7 +1615,9 @@ function SubmissionsPanel({ hackathon, submissions, teams, onReviewed }: {
                   ? (teams.find(t => t.id === submission.teamId)?.members.length ?? 1)
                   : 1
               }
-              onReviewed={onReviewed}
+              open={openId === submission.id}
+              onOpenChange={open => setOpenId(open ? submission.id : null)}
+              onReviewed={() => handleReviewed(submission)}
             />
           ))}
         </div>
@@ -1609,13 +1630,16 @@ function SubmissionsPanel({ hackathon, submissions, teams, onReviewed }: {
 // Per-hackathon detail card
 // ---------------------------------------------------------------------------
 
-function HackathonCard({ hackathon, sprints, allUsers, canManage, onChanged }: {
+function HackathonCard({ hackathon, sprints, allUsers, canManage, waiting, onChanged }: {
   hackathon: Hackathon;
   sprints: Sprint[];
   allUsers: UserType[];
   canManage: boolean;
+  /** Submissions to review, known before its own list is loaded. */
+  waiting: number;
   onChanged: () => void;
 }) {
+  const queryClient = useQueryClient();
   const [teams, setTeams] = useState<HackathonTeam[]>([]);
   const [submissions, setSubmissions] = useState<HackathonSubmission[]>([]);
   const [loaded, setLoaded] = useState(false);
@@ -1659,7 +1683,7 @@ function HackathonCard({ hackathon, sprints, allUsers, canManage, onChanged }: {
   };
 
   const linkedSprint = sprints.find(s => s.id === hackathon.sprintId);
-  const pendingCount = submissions.filter(s => s.status === 'pending').length;
+  const pendingCount = loaded ? submissions.filter(s => s.status === 'pending').length : waiting;
 
   return (
     <Card className="glass-card">
@@ -1677,7 +1701,7 @@ function HackathonCard({ hackathon, sprints, allUsers, canManage, onChanged }: {
                 </Badge>
               )}
             </div>
-            <CardDescription className="line-clamp-2">{hackathon.description}</CardDescription>
+            <CardDescription className="line-clamp-2 [overflow-wrap:anywhere]">{hackathon.description}</CardDescription>
             <div className="flex flex-wrap gap-4 text-xs text-muted-foreground">
               <span className="inline-flex items-center gap-1">
                 <Calendar className="h-3 w-3" />
@@ -1712,7 +1736,7 @@ function HackathonCard({ hackathon, sprints, allUsers, canManage, onChanged }: {
                 ? 'Manage teams, mentors, resources and submissions'
                 : 'Review submissions and award points'}
               {pendingCount > 0 && (
-                <Badge className="bg-amber-500/10 text-amber-600 border-amber-500/20 text-[10px]">
+                <Badge className="shrink-0 whitespace-nowrap bg-amber-500/10 text-amber-600 border-amber-500/20 text-[10px]">
                   {pendingCount} to review
                 </Badge>
               )}
@@ -1753,7 +1777,11 @@ function HackathonCard({ hackathon, sprints, allUsers, canManage, onChanged }: {
                     hackathon={hackathon}
                     submissions={submissions}
                     teams={teams}
-                    onReviewed={() => { loadDetail(); onChanged(); }}
+                    onReviewed={async () => {
+                      await loadDetail();
+                      onChanged();
+                      queryClient.invalidateQueries({ queryKey: ['admin-hackathon-pending'] });
+                    }}
                   />
                 </TabsContent>
 
@@ -1798,14 +1826,18 @@ export function HackathonsTab({ canManage = true }: { canManage?: boolean }) {
   const [loading, setLoading] = useState(true);
   const [loadFailed, setLoadFailed] = useState(false);
 
+  const pendingWork = useQuery({ queryKey: ['admin-hackathon-pending'], queryFn: getPendingHackathonSubmissions });
+
+  // The sprints and members only fill the pickers in the dialogs, so once is
+  // enough: every review reloads the list below.
+  useEffect(() => {
+    getSprints().then(setSprints).catch((error) => console.error('Failed to load sprints:', error));
+    getAllUsers().then(setAllUsers).catch((error) => console.error('Failed to load users:', error));
+  }, []);
+
   // The list stays up while it refreshes, so a review doesn't close the panel
   // it was made in.
   const load = useCallback(async () => {
-
-    // Each on its own, so one that fails or is slow doesn't hold up the others.
-    // The sprints and members only fill the pickers in the dialogs.
-    getSprints().then(setSprints).catch((error) => console.error('Failed to load sprints:', error));
-    getAllUsers().then(setAllUsers).catch((error) => console.error('Failed to load users:', error));
     try {
       setHackathons(await getHackathons());
       setLoadFailed(false);
@@ -1861,6 +1893,7 @@ export function HackathonsTab({ canManage = true }: { canManage?: boolean }) {
               sprints={sprints}
               allUsers={allUsers}
               canManage={canManage}
+              waiting={(pendingWork.data ?? []).filter(s => s.hackathonId === hackathon.id).length}
               onChanged={load}
             />
           ))}

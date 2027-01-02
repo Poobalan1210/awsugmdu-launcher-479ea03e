@@ -461,7 +461,7 @@ export function BadgesTab({ allUsers, sprints, meetups }: { allUsers: UserType[]
       )}
 
       {/* Badges Grid */}
-      <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
         {filteredBadges.map(badge => {
           const usersWithBadge = getUsersWithBadge(badge.id);
           return (

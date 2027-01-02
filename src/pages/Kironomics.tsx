@@ -695,7 +695,7 @@ function PrivacySection() {
           Kironomics is built to be privacy-safe. The hooks only count activity — they never read what
           you write or build. Here’s exactly what’s sent and what never leaves your machine:
         </p>
-        <ul className="grid sm:grid-cols-2 gap-x-6 gap-y-2.5">
+        <ul className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-2.5">
           {items.map((it) => (
             <li key={it.text} className="flex items-start gap-2 font-retro text-lg">
               <span className={it.good ? 'text-emerald-300' : 'text-rose-300'}>
@@ -725,7 +725,7 @@ function FeatureCards() {
   ];
   return (
     <section className="relative z-10 container mx-auto px-4 pb-4">
-      <div className="grid sm:grid-cols-3 gap-4 max-w-4xl mx-auto">
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 max-w-4xl mx-auto">
         {cards.map((c, i) => {
           const Icon = c.icon;
           return (

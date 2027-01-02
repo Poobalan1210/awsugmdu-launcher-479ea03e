@@ -97,6 +97,8 @@ export default function StoreManagement() {
   const [orders, setOrders] = useState<Order[]>([]);
   const [userDetails, setUserDetails] = useState<Record<string, { name: string; email: string }>>({});
   const [loading, setLoading] = useState(true);
+  // Opens on the orders when any are waiting. Decided once, on the first load.
+  const [tab, setTab] = useState<string | null>(null);
   const [showItemDialog, setShowItemDialog] = useState(false);
   const [showOrderDialog, setShowOrderDialog] = useState(false);
   const [editingItem, setEditingItem] = useState<StoreItem | null>(null);
@@ -148,6 +150,7 @@ export default function StoreManagement() {
       }
       const ordersData = ordersResult.value;
       setOrders(ordersData);
+      setTab((current) => current ?? (ordersData.some(o => o.status === 'pending' || o.status === 'processing') ? 'orders' : 'items'));
       queryClient.setQueryData(['admin-store-orders'], ordersData); // the count on the Store tab
       
       // Fetch user details for all orders
@@ -402,7 +405,7 @@ export default function StoreManagement() {
 
   return (
     <div className="space-y-6">
-      <Tabs defaultValue="items" className="w-full">
+      <Tabs value={tab ?? 'items'} onValueChange={setTab} className="w-full">
         <TabsList>
           <TabsTrigger value="items">Store Items</TabsTrigger>
           <TabsTrigger value="orders">
@@ -411,7 +414,7 @@ export default function StoreManagement() {
         </TabsList>
 
         <TabsContent value="items" className="space-y-4">
-          <div className="flex justify-between items-center">
+          <div className="flex justify-between items-center gap-3">
             <div>
               <h3 className="text-lg font-semibold">Store Items</h3>
               <p className="text-sm text-muted-foreground">Manage store inventory and items</p>
@@ -427,7 +430,7 @@ export default function StoreManagement() {
               <Loader2 className="h-8 w-8 animate-spin" />
             </div>
           ) : (
-            <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
               {items.map((item) => (
                 <Card key={item.id}>
                   <CardHeader>

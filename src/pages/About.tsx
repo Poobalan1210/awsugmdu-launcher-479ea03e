@@ -36,7 +36,7 @@ export default function About() {
         </div>
 
         <h2 className="mb-4 text-2xl font-bold">What we do</h2>
-        <div className="mb-12 grid gap-4 sm:grid-cols-2">
+        <div className="mb-12 grid grid-cols-1 gap-4 sm:grid-cols-2">
           {WHAT_WE_DO.map(({ title, body, path }) => (
             <Link key={path} to={path} className="group">
               <Card className="glass-card h-full transition-colors group-hover:border-primary/50">

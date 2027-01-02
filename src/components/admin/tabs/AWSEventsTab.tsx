@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -142,6 +142,13 @@ export default function AWSEventsTab() {
     queryFn: getPendingEventSubmissions,
   });
 
+  // Opens on the proofs when any are waiting. Decided once, so finishing them
+  // doesn't switch tabs.
+  const [tab, setTab] = useState<string | null>(null);
+  useEffect(() => {
+    if (submissions) setTab((current) => current ?? (submissions.length > 0 ? 'proofs' : 'events'));
+  }, [submissions]);
+
   const handleReview = async (submissionId: string, status: 'approved' | 'rejected') => {
     setReviewing(submissionId);
     try {
@@ -184,7 +191,7 @@ export default function AWSEventsTab() {
         <EventDialog onSaved={() => queryClient.invalidateQueries({ queryKey: ['admin-aws-events'] })} />
       </div>
 
-      <Tabs defaultValue="events" className="w-full">
+      <Tabs value={tab ?? 'events'} onValueChange={setTab} className="w-full">
         <TabsList>
           <TabsTrigger value="events">Manage Events</TabsTrigger>
           <TabsTrigger value="proofs" className="relative">
@@ -249,7 +256,7 @@ export default function AWSEventsTab() {
               ) : submissionsFailed && !submissions ? (
                 <LoadFailed what="The proofs" onRetry={() => reloadSubmissions()} />
               ) : submissions && submissions.length > 0 ? (
-                <div className="space-y-6 max-h-[600px] overflow-y-auto pr-2">
+                <div className="space-y-6">
                   {submissions.map((sub) => {
                     // Find the event title to display
                     const eventTitle = events?.find(e => e.id === sub.eventId)?.title || (events ? 'Deleted event' : 'Event name not loaded');
@@ -267,10 +274,10 @@ export default function AWSEventsTab() {
                             Submitted at: {format(parseISO(sub.submittedAt), 'PPp')}
                           </div>
                           
-                          <div className="mt-4 flex gap-2">
+                          <div className="mt-4 flex flex-wrap gap-2">
                             <Button 
                               variant="outline" 
-                              className="w-full text-green-600 hover:text-green-700 hover:bg-green-50"
+                              className="flex-1 text-green-600 hover:text-green-700 hover:bg-green-50"
                               disabled={reviewing !== null}
                               onClick={() => handleReview(sub.id, 'approved')}
                             >
@@ -279,7 +286,7 @@ export default function AWSEventsTab() {
                             </Button>
                             <Button 
                               variant="outline" 
-                              className="w-full text-red-600 hover:text-red-700 hover:bg-red-50"
+                              className="flex-1 text-red-600 hover:text-red-700 hover:bg-red-50"
                               disabled={reviewing !== null}
                               onClick={() => handleReview(sub.id, 'rejected')}
                             >
@@ -308,7 +315,7 @@ export default function AWSEventsTab() {
                             </div>
                             <div className="p-2">
                               <a href={sub.photoUrl} target="_blank" rel="noopener noreferrer">
-                                <img 
+                                <img loading="lazy"
                                   src={sub.photoUrl} 
                                   alt="Proof" 
                                   className="max-h-48 w-full object-contain bg-black/5 rounded cursor-pointer hover:opacity-90 transition-opacity" 

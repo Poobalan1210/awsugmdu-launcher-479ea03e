@@ -41,6 +41,7 @@ const { transact, cancelCodes, queryAll, scanAll } = require('./shared/db');
 const { pointsItems, baseOf, redeemableOf } = require('./shared/points');
 const { register } = require('./shared/registrations');
 const { safeMessage } = require('./shared/errors');
+const { sendResult } = require('./shared/result-email');
 
 const client = new DynamoDBClient({ region: process.env.AWS_REGION });
 const docClient = DynamoDBDocumentClient.from(client);
@@ -3265,6 +3266,15 @@ async function reviewSubmission(hackathonId, submissionId, event) {
     },
   });
   if (!current) return createResponse(404, { error: 'Submission not found' });
+
+  // Changing only the points or the feedback sends nothing new.
+  if (current.status !== body.status) {
+    await sendResult(docClient, {
+      userIds: await pointRecipients(current).catch(() => [current.userId]),
+      status: body.status, kind: 'hackathon submission for', title: hackathon?.title || 'the hackathon', points,
+      feedback: body.feedback,
+    });
+  }
 
   return createResponse(200, {
     submission: updated,

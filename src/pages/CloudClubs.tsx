@@ -246,18 +246,20 @@ function ClubDetailView({ club, rank }: { club: CloudClub, rank: number }) {
       {/* Club Header */}
       <div className="flex-shrink-0 relative overflow-hidden rounded-xl bg-gradient-to-br from-teal-600 via-emerald-600/90 to-emerald-700/80 p-6 text-white">
         <div className="relative z-10">
-          <div className="flex items-start justify-between mb-4">
-            <div className="flex items-center gap-3">
-              <div className="flex items-center justify-center w-12 h-12 rounded-lg bg-white/20 backdrop-blur-sm">
+          <div className="mb-4 flex flex-col gap-4 pr-4 sm:flex-row sm:items-start sm:justify-between">
+            <div className="flex min-w-0 items-center gap-3">
+              <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-lg bg-white/20 backdrop-blur-sm">
                 {getRankIcon(rank)}
               </div>
-              <div>
+              <div className="min-w-0">
                 <h2 className="text-2xl font-bold">{club.name}</h2>
-                <div className="flex items-center gap-3 text-white/90 text-sm mt-1">
-                  <span className="flex items-center gap-1">
-                    <MapPin className="h-3 w-3" />
-                    {club.location}
-                  </span>
+                <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-white/90">
+                  {club.location && (
+                    <span className="flex items-center gap-1">
+                      <MapPin className="h-3 w-3" />
+                      {club.location}
+                    </span>
+                  )}
                   <span className="flex items-center gap-1">
                     <Users className="h-3 w-3" />
                     {club.members.length} members
@@ -265,16 +267,16 @@ function ClubDetailView({ club, rank }: { club: CloudClub, rank: number }) {
                 </div>
               </div>
             </div>
-            <div className="flex items-start gap-3">
-              <div className="text-right">
+            <div className="flex shrink-0 items-start justify-between gap-3">
+              <div className="sm:text-right">
                 <div className="text-3xl font-bold flex items-center gap-2">
                   <Zap className="h-7 w-7" />
-                  {club.totalPoints.toLocaleString()}
+                  {(club.totalPoints || 0).toLocaleString()}
                 </div>
                 <p className="text-white/80 text-sm">total points</p>
               </div>
               <ShareButton
-                data={generateCollegeRankShare(club.name, rank, club.totalPoints)}
+                data={generateCollegeRankShare(club.name, rank, club.totalPoints || 0)}
                 variant="ghost"
                 size="sm"
                 className="text-white hover:bg-white/20"
@@ -317,16 +319,16 @@ function ClubDetailView({ club, rank }: { club: CloudClub, rank: number }) {
 
       <Tabs value={activeTab} onValueChange={setActiveTab} className="flex flex-col overflow-hidden flex-1 min-h-0">
         <TabsList className="grid w-full grid-cols-4 flex-shrink-0">
-          <TabsTrigger value="completed">
+          <TabsTrigger value="completed" className="px-1 text-xs sm:px-3 sm:text-sm">
             Tasks ({completedTasks.length}/{allAvailableTasks.length})
           </TabsTrigger>
-          <TabsTrigger value="events">
+          <TabsTrigger value="events" className="px-1 text-xs sm:px-3 sm:text-sm">
             Events ({club.hostedEvents.length})
           </TabsTrigger>
-          <TabsTrigger value="activity">
+          <TabsTrigger value="activity" className="px-1 text-xs sm:px-3 sm:text-sm">
             Activity
           </TabsTrigger>
-          <TabsTrigger value="members">
+          <TabsTrigger value="members" className="px-1 text-xs sm:px-3 sm:text-sm">
             Members ({club.members.length})
           </TabsTrigger>
         </TabsList>

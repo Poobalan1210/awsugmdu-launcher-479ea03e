@@ -254,19 +254,19 @@ export function MembersTab({ allUsers, onRefresh }: { allUsers: UserType[]; onRe
                             </DialogHeader>
                             <div className="py-4 space-y-6">
                               {/* Member Info */}
-                              <div className="flex items-center gap-4 p-4 bg-muted/50 rounded-lg">
+                              <div className="flex flex-wrap items-center gap-4 p-4 bg-muted/50 rounded-lg">
                                 <Avatar className="h-16 w-16">
                                   <AvatarImage src={user.avatar} />
                                   <AvatarFallback className="text-xl">{user.name.charAt(0)}</AvatarFallback>
                                 </Avatar>
-                                <div className="flex-1">
+                                <div className="min-w-0 flex-1 basis-40">
                                   <p className="text-lg font-semibold">{user.name}</p>
                                   <p className="text-sm text-muted-foreground">{user.email}</p>
                                   {user.designation && (
                                     <p className="text-sm text-muted-foreground">{user.designation} {user.company && `at ${user.company}`}</p>
                                   )}
                                 </div>
-                                <div className="text-right">
+                                <div className="ml-auto text-right">
                                   <div className="flex items-center gap-1 justify-end">
                                     <Trophy className="h-5 w-5 text-amber-500" />
                                     <span className="text-xl font-bold">{userPoints[user.id] ?? user.points ?? 0}</span>

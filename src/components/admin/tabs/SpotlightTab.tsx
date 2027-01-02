@@ -64,6 +64,9 @@ function PointsCorrection({ submission, onSaved }: { submission: SpotlightSubmis
   );
 }
 
+/** What most entries are given. Filled in, and can be changed. */
+const USUAL_POINTS = '100';
+
 export function SpotlightManagementTab({
   spotlightSubmissions,
   pendingSpotlights,
@@ -91,8 +94,10 @@ export function SpotlightManagementTab({
   const [showNotes, setShowNotes] = useState<Record<string, boolean>>({});
   const [actionLoading, setActionLoading] = useState<string | null>(null);
 
+  const pointsFor = (id: string) => reviewPoints[id] ?? USUAL_POINTS;
+
   const handleReview = async (id: string, status: 'approved' | 'rejected') => {
-    const typed = (reviewPoints[id] ?? '').trim();
+    const typed = pointsFor(id).trim();
     if (status === 'approved' && !/^\d+$/.test(typed)) {
       toast.error('Enter the points to award first. Use 0 to give none.');
       return;
@@ -217,7 +222,7 @@ export function SpotlightManagementTab({
                         type="number"
                         aria-label={`Points for ${sub.title}`}
                         placeholder="Points"
-                        value={reviewPoints[sub.id] ?? ''}
+                        value={pointsFor(sub.id)}
                         onChange={(e) => setReviewPoints({ ...reviewPoints, [sub.id]: e.target.value })}
                         className="h-8 text-xs pl-7 font-bold"
                         min={0}
@@ -306,7 +311,7 @@ export function SpotlightManagementTab({
           <Star className="h-5 w-5 text-amber-500" />
           Community Spotlight Management
         </h2>
-        <Badge variant="outline" className="text-xs">{spotlightSubmissions.length} total</Badge>
+        <Badge variant="outline" className="shrink-0 whitespace-nowrap text-xs">{spotlightSubmissions.length} total</Badge>
       </div>
 
       {/* Pending */}
@@ -321,7 +326,7 @@ export function SpotlightManagementTab({
             <p className="text-sm text-muted-foreground">All spotlight submissions have been reviewed.</p>
           </div>
         ) : (
-          <div className="space-y-4 max-h-[600px] overflow-y-auto pr-2 custom-scrollbar">
+          <div className="space-y-4">
             {pendingSpotlights.map((sub) => renderSpotlightCard(sub, true))}
           </div>
         )}

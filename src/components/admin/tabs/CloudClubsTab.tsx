@@ -1,6 +1,7 @@
 import { cloudClubApi, awardCloudClubPoints } from '@/lib/cloudClubs';
 import * as React from 'react';
 import { useState, useEffect } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { motion } from 'framer-motion';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -885,6 +886,7 @@ function CloudClubManagementCard({ club, onDelete, onUpdate, allUsers, allTasks 
 
 // Cloud Clubs Tab Content
 export function CloudClubsTab() {
+  const queryClient = useQueryClient();
   const [searchQuery, setSearchQuery] = useState('');
   const [clubs, setClubs] = useState<any[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -995,7 +997,11 @@ export function CloudClubsTab() {
           <CardDescription>Review and approve task submissions from cloud club captains</CardDescription>
         </CardHeader>
         <CardContent>
-          <TaskSubmissionsPanel api={cloudClubApi} onSubmissionReviewed={fetchClubs} />
+          <TaskSubmissionsPanel
+            api={cloudClubApi}
+            onSubmissionReviewed={fetchClubs}
+            onLoaded={(list) => queryClient.setQueryData(['admin-club-submissions'], list)}
+          />
         </CardContent>
       </Card>
 
@@ -1030,7 +1036,7 @@ export function CloudClubsTab() {
       {/* Task Management */}
       <Card className="glass-card">
         <CardHeader>
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <CardTitle className="flex items-center gap-2">
                 <ListTodo className="h-5 w-5 text-teal-500" />

@@ -91,10 +91,14 @@ resource "aws_lambda_function" "aws_events_crud" {
   runtime          = local.node_runtime
   memory_size      = local.api_memory
   publish          = true
+  timeout          = 30
   source_code_hash = data.archive_file.aws_events_crud.output_base64sha256
 
   environment {
-    variables = local.lambda_env["aws-events-crud"]
+    variables = merge(local.lambda_env["aws-events-crud"], {
+      SES_FROM_EMAIL = var.email_from
+      APP_URL        = var.app_url
+    })
   }
 
   depends_on = [aws_iam_role_policy.lambda]

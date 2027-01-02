@@ -323,7 +323,7 @@ export default function BuilderCenterTab() {
             />
           </div>
 
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
             {POINT_INPUTS.map(f => (
               <div key={f.key} className="grid content-start gap-2">
                 <Label htmlFor={`bc-${f.key}`}>{f.label}</Label>
@@ -410,7 +410,7 @@ export default function BuilderCenterTab() {
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
-          <div className="grid gap-4 sm:grid-cols-[1fr_auto] sm:items-end">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-[1fr_auto] sm:items-end">
             <div className="grid gap-2">
               <Label>CSV file</Label>
               <div className="flex items-center gap-3">

@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { useState, useEffect } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { motion } from 'framer-motion';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -1205,6 +1206,7 @@ function CollegeManagementCard({ college, onDelete, onUpdate, allUsers, allTasks
 
 // College Champs Tab Content
 export function CollegeChampsTab() {
+  const queryClient = useQueryClient();
   const [searchQuery, setSearchQuery] = useState('');
   const [colleges, setColleges] = useState<College[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -1316,7 +1318,11 @@ export function CollegeChampsTab() {
           <CardDescription>Review and approve task submissions from college captains</CardDescription>
         </CardHeader>
         <CardContent>
-          <TaskSubmissionsPanel api={collegeApi} onSubmissionReviewed={fetchColleges} />
+          <TaskSubmissionsPanel
+            api={collegeApi}
+            onSubmissionReviewed={fetchColleges}
+            onLoaded={(list) => queryClient.setQueryData(['admin-college-submissions'], list)}
+          />
         </CardContent>
       </Card>
 
@@ -1351,7 +1357,7 @@ export function CollegeChampsTab() {
       {/* Task Management */}
       <Card className="glass-card">
         <CardHeader>
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <CardTitle className="flex items-center gap-2">
                 <ListTodo className="h-5 w-5 text-primary" />

@@ -10,7 +10,12 @@ import { CheckCircle, XCircle, AlertCircle, FileText, ExternalLink } from 'lucid
 import { toast } from 'sonner';
 import type { GroupApi, GroupTask, GroupTaskSubmission } from '@/lib/groups';
 
-export function TaskSubmissionsPanel({ api, onSubmissionReviewed }: { api: GroupApi; onSubmissionReviewed?: () => void }) {
+export function TaskSubmissionsPanel({ api, onSubmissionReviewed, onLoaded }: {
+  api: GroupApi;
+  onSubmissionReviewed?: () => void;
+  /** Each time the list loads, for the count on the admin tab. */
+  onLoaded?: (submissions: GroupTaskSubmission[]) => void;
+}) {
   const [submissions, setSubmissions] = useState<GroupTaskSubmission[]>([]);
   const [loading, setLoading] = useState(true);
   const [selectedSubmission, setSelectedSubmission] = useState<GroupTaskSubmission | null>(null);
@@ -39,6 +44,7 @@ export function TaskSubmissionsPanel({ api, onSubmissionReviewed }: { api: Group
     try {
       const data = await api.listSubmissions();
       setSubmissions(data);
+      onLoaded?.(data);
     } catch (error) {
       console.error('Error loading submissions:', error);
       toast.error('Failed to load submissions');
@@ -160,7 +166,7 @@ export function TaskSubmissionsPanel({ api, onSubmissionReviewed }: { api: Group
                       </div>
                     )}
 
-                    <div className="flex gap-2 pt-2">
+                    <div className="flex flex-wrap gap-2 pt-2">
                       <Button
                         size="sm"
                         onClick={() => handleReview(submission, 'approved')}

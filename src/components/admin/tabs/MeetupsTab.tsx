@@ -14,8 +14,10 @@ import { publishMeetup, getMeetups, deleteMeetup, getActiveSpeakers, isEventOpen
 import { fetchAuthSession } from 'aws-amplify/auth';
 import { format, parseISO } from 'date-fns';
 import { toast } from 'sonner';
+import { ShowMoreButton } from '@/components/common/ShowMoreButton';
 import { LoadFailed } from '@/components/common/LoadFailed';
 import { confirmAction } from '@/lib/confirm';
+import { AfterEventDialog } from '@/components/admin/meetups/AfterEventDialog';
 import { MarkAttendanceDialog } from '@/components/admin/meetups/MarkAttendanceDialog';
 import { CreateMeetupDialog, EditMeetupDialog } from '@/components/admin/meetups/MeetupFormDialogs';
 import { EndEventDialog, FeedbackSettingsDialog, ViewFeedbackDialog, InviteSpeakerDialog } from '@/components/admin/meetups/MeetupEventDialogs';
@@ -43,12 +45,15 @@ function MeetupRowActions({
   const [feedbackSettingsOpen, setFeedbackSettingsOpen] = useState(false);
   const [feedbackListOpen, setFeedbackListOpen] = useState(false);
   const [inviteSpeakerOpen, setInviteSpeakerOpen] = useState(false);
+  const [duplicating, setDuplicating] = useState(false);
 
   const isDraft = meetup.status === 'draft';
   const isUpcoming = meetup.status === 'upcoming';
   const isCompleted = meetup.status === 'completed';
   const showAttendance = isUpcoming || isCompleted;
   const showFeedback = isUpcoming || isCompleted;
+  // Over, whether or not it was ended: the checklist has both of these then.
+  const isOver = showFeedback && !isEventOpen(meetup);
 
   return (
     <div className="flex flex-wrap items-center gap-2">
@@ -64,7 +69,8 @@ function MeetupRowActions({
           Publish
         </Button>
       )}
-      {isUpcoming && (
+      {isOver && <AfterEventDialog meetup={meetup} onSuccess={onSuccess} />}
+      {isUpcoming && !isOver && (
         <EndEventDialog meetup={meetup} onSuccess={onSuccess} />
       )}
 
@@ -100,8 +106,8 @@ function MeetupRowActions({
         Share link
       </Button>
 
-      {/* Quick feedback toggle for completed/upcoming meetups */}
-      {showFeedback && (
+      {/* Quick feedback toggle for meetups still to come */}
+      {showFeedback && !isOver && (
         <Button
           variant="outline"
           size="sm"
@@ -130,6 +136,10 @@ function MeetupRowActions({
           <DropdownMenuItem onSelect={() => setEditOpen(true)}>
             <Edit className="h-4 w-4 mr-2" />
             Edit details
+          </DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => setDuplicating(true)}>
+            <Copy className="h-4 w-4 mr-2" />
+            Duplicate event
           </DropdownMenuItem>
 
           <DropdownMenuItem onSelect={() => setInviteSpeakerOpen(true)}>
@@ -185,6 +195,7 @@ function MeetupRowActions({
           hideTrigger
         />
       )}
+      {duplicating && <CreateMeetupDialog copyOf={meetup} allUsers={allUsers} onSuccess={onSuccess} onClose={() => setDuplicating(false)} />}
       {inviteSpeakerOpen && (
         <InviteSpeakerDialog
           meetup={meetup}
@@ -335,12 +346,15 @@ function SyncFromMeetupDialog({ onDone }: { onDone: () => void }) {
   );
 }
 
+const MEETUP_STEP = 15;
+
 export function MeetupsManagementTab({ allUsers = [] }: { allUsers?: UserType[] }) {
   const { isAdmin } = getAccess(useAuth().user);
   const [meetups, setMeetups] = useState<Meetup[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadFailed, setLoadFailed] = useState(false);
   const [filterStatus, setFilterStatus] = useState<'all' | 'draft' | 'upcoming' | 'completed'>('all');
+  const [shown, setShown] = useState(MEETUP_STEP);
   const loadMeetups = async () => {
     // Once there is a list it stays up while it refreshes. Taking it down
     // closed the open dialog, with its attendance results or invite link.
@@ -407,8 +421,8 @@ export function MeetupsManagementTab({ allUsers = [] }: { allUsers?: UserType[] 
         </div>
       </div>
 
-      {/* Stats */}
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+      {/* Stats. On phones the filter buttons below show the same numbers. */}
+      <div className="hidden md:grid md:grid-cols-4 gap-4">
         <Card className="glass-card">
           <CardContent className="p-4 text-center">
             <div className="text-3xl font-bold text-primary">{draftMeetups.length}</div>
@@ -490,7 +504,7 @@ export function MeetupsManagementTab({ allUsers = [] }: { allUsers?: UserType[] 
         </Card>
       ) : (
         <div className="space-y-4">
-          {filteredMeetups.map(meetup => (
+          {filteredMeetups.slice(0, shown).map(meetup => (
             <Card key={meetup.id} className="glass-card">
               <CardContent className="p-4">
                 <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
@@ -556,6 +570,7 @@ export function MeetupsManagementTab({ allUsers = [] }: { allUsers?: UserType[] 
               </CardContent>
             </Card>
           ))}
+          <ShowMoreButton shown={shown} total={filteredMeetups.length} onMore={() => setShown(shown + MEETUP_STEP)} label="events" />
         </div>
       )}
     </div>

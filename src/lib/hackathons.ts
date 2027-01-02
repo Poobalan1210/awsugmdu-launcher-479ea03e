@@ -561,6 +561,13 @@ export async function getHackathonSubmissions(
   return response.submissions || [];
 }
 
+/** The submissions waiting for review, over every hackathon. Judges and organisers see them all. */
+export async function getPendingHackathonSubmissions(): Promise<HackathonSubmission[]> {
+  const hackathons = (await getHackathons()).filter((h) => h.status !== 'draft');
+  const lists = await Promise.all(hackathons.map((h) => getHackathonSubmissions(h.id, { status: 'pending' })));
+  return lists.flat();
+}
+
 export async function submitHackathonWork(
   hackathonId: string,
   data: SubmitHackathonWorkData,

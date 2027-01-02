@@ -74,6 +74,8 @@ resource "aws_lambda_function" "spotlight_crud" {
     variables = merge(local.lambda_env["spotlight-crud"], {
       # Days an approved submission stays listed in the public spotlight
       SPOTLIGHT_VISIBILITY_DAYS = tostring(var.spotlight_visibility_days)
+      SES_FROM_EMAIL            = var.email_from
+      APP_URL                   = var.app_url
     })
   }
 

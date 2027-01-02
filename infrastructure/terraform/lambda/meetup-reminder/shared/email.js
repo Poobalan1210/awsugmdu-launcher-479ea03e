@@ -182,4 +182,4 @@ function htmlToText(html) {
     .trim();
 }
 
-module.exports = { sendEmail, renderEmail, APP_URL, FROM_EMAIL, BRAND_NAME };
+module.exports = { sendEmail, renderEmail, escapeHtml, APP_URL, FROM_EMAIL, BRAND_NAME };

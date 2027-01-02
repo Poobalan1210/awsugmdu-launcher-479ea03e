@@ -456,7 +456,7 @@ export default function KiroPrizesPanel() {
             Anyone with enough points can also buy these items.
           </CardDescription>
         </CardHeader>
-        <CardContent className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+        <CardContent className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
           {stock.map(({ tier, winners, needed, item, problems }) => (
             <div
               key={tier.id}
